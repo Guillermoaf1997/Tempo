@@ -35,12 +35,16 @@ public class RunEngine {
     public int splitM = 1000;
     public int paceTol = 5;              // margen extra en s/km antes de avisar
     public int paceCooldownS = 40;
+    public boolean autoPause = true;
+    public int timeEveryS = 0;           // aviso cada X segundos (0 = no)
 
     private final Voice voice;
     private final List<Phase> phases = new ArrayList<>();
     public final List<double[]> track = new ArrayList<>();   // lat, lon, msDesdeInicio, alt, tramo
     public final List<Long> splits = new ArrayList<>();       // tiempo en movimiento al pasar cada split
     public final List<PhaseResult> results = new ArrayList<>();
+    public final List<double[]> laps = new ArrayList<>();      // ms en movimiento, distancia al marcar cada vuelta
+    private boolean autoPaused = false; private int stillSec = 0, moveSec = 0;
 
     private long startWall = -1, lastTick = -1;
     private long movingMs = 0;
@@ -89,7 +93,30 @@ public class RunEngine {
         long dt = Math.max(0, Math.min(5000, now - lastTick));
         lastTick = now;
         if (paused) return;
+        if (autoPause) {
+            Phase cur = phases.get(phaseIdx);
+            boolean canStop = workoutDone || !("rest".equals(cur.kind) || "walk".equals(cur.kind));
+            float spd = (lastSpeedWall > 0 && now - lastSpeedWall < 4000) ? lastSpeed : -1;
+            if (!autoPaused) {
+                if (canStop && spd >= 0 && spd < 0.6f) stillSec++; else stillSec = 0;
+                if (stillSec >= 6) {
+                    autoPaused = true; stillSec = 0; moveSec = 0; segment++;
+                    long mark = Math.max(phaseStartMs, Math.max(splits.isEmpty() ? 0 : splits.get(splits.size() - 1), laps.isEmpty() ? 0 : (long) laps.get(laps.size() - 1)[0]));
+                    movingMs = Math.max(mark, movingMs - 5000);   // el rato parado no cuenta
+                    say("Pausa automática.");
+                    return;
+                }
+            } else {
+                if (spd > 1.3f || !canStop) moveSec++; else moveSec = 0;
+                if (moveSec >= 2) { autoPaused = false; moveSec = 0; winN = 0; say("Seguimos."); }
+                else return;
+            }
+        }
+        long beforeMs = movingMs;
         movingMs += dt;
+        if (timeEveryS > 0 && movingMs / (timeEveryS * 1000L) > beforeMs / (timeEveryS * 1000L)) {
+            say(spokenTime(movingMs) + ". " + spokenKm(dist) + "." + (dist > 200 ? " Ritmo medio " + spokenPace(paceOf(movingMs, dist)) + "." : ""));
+        }
         pushWindow();
         checkPhase();
         checkPace();
@@ -105,6 +132,7 @@ public class RunEngine {
         if (sMs < 0 || wallMs - sMs > 15000) { sLat = lat; sLon = lon; }
         else { double k = acc <= 8 ? 0.5 : 0.3; sLat += k * (lat - sLat); sLon += k * (lon - sLon); }
         sMs = wallMs; lat = sLat; lon = sLon;
+        if (autoPaused) { haveLast = true; lastLat = lat; lastLon = lon; lastFixMs = wallMs; return; }
         if (!haveLast) { haveLast = true; lastLat = lat; lastLon = lon; lastFixMs = wallMs; addPoint(lat, lon, rel, alt); return; }
         double d = haversine(lastLat, lastLon, lat, lon);
         double secs = Math.max(0.5, (wallMs - lastFixMs) / 1000.0);
@@ -132,7 +160,7 @@ public class RunEngine {
 
     public synchronized void pause() {
         if (!started || paused) return;
-        paused = true; haveLast = false; sMs = -1; segment++;
+        paused = true; autoPaused = false; haveLast = false; sMs = -1; segment++;
         say("Pausa.");
     }
 
@@ -140,6 +168,15 @@ public class RunEngine {
         if (!started || !paused) return;
         paused = false; lastTick = now; winN = 0;
         say("Seguimos.");
+    }
+
+    /** Vuelta manual: dice la distancia, el tiempo y el ritmo desde la anterior. */
+    public synchronized void lap() {
+        if (!started) return;
+        double[] prev = laps.isEmpty() ? new double[]{0, 0} : laps.get(laps.size() - 1);
+        long ms = movingMs - (long) prev[0]; double d = dist - prev[1];
+        laps.add(new double[]{movingMs, dist});
+        say("Vuelta " + laps.size() + ": " + spokenDist(d) + " en " + spokenTime(ms) + (d > 50 ? ", ritmo " + spokenPace(paceOf(ms, d)) : "") + ".");
     }
 
     /** Pasa a la fase siguiente a mano. */
@@ -188,7 +225,9 @@ public class RunEngine {
         long prev = splits.isEmpty() ? 0 : splits.get(splits.size() - 1);
         splits.add(movingMs);
         if (voiceKm) {
-            String txt = (splitM == 1000 ? "Kilómetro " + b : spokenKm(b * (double) splitM)) + ". "
+            String txt;
+            if (splitM == 1609) txt = "Milla " + b + ". " + spokenTime(movingMs) + ". Última milla en " + spokenTime(movingMs - prev) + ".";
+            else txt = (splitM == 1000 ? "Kilómetro " + b : spokenKm(b * (double) splitM)) + ". "
                     + spokenTime(movingMs) + ". "
                     + "Último " + (splitM == 1000 ? "kilómetro" : "tramo") + " a " + spokenPace(paceOf(movingMs - prev, splitM)) + ".";
             say(txt);
@@ -272,6 +311,7 @@ public class RunEngine {
     public synchronized long getElapsedMs(long now) { return started ? now - startWall : 0; }
     public synchronized long getStartWall() { return startWall; }
     public synchronized boolean isPaused() { return paused; }
+    public synchronized boolean isAutoPaused() { return autoPaused; }
     public synchronized boolean isWorkoutDone() { return workoutDone; }
     public synchronized int getPhaseIdx() { return phaseIdx; }
     public synchronized int getPhaseCount() { return phases.size(); }

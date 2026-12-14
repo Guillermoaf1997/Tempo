@@ -106,6 +106,9 @@ public class TempoPlugin extends Plugin {
     public void resume(PluginCall call) { RunService s = RunService.instance; if (s != null) s.resumeRun(); call.resolve(); }
 
     @PluginMethod
+    public void lap(PluginCall call) { RunService s = RunService.instance; if (s != null) s.lapRun(); call.resolve(); }
+
+    @PluginMethod
     public void skip(PluginCall call) { RunService s = RunService.instance; if (s != null) s.skipPhase(); call.resolve(); }
 
     /** Termina y devuelve la carrera completa. discard=true la tira sin guardar. */

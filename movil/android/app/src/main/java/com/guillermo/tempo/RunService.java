@@ -140,6 +140,8 @@ public class RunService extends Service implements LocationListener {
                 engine.splitM = v.optInt("split", 1000);
                 engine.paceTol = v.optInt("tol", 5);
                 duckMusic = v.optBoolean("duck", true);
+                engine.autoPause = v.optBoolean("auto", true);
+                engine.timeEveryS = v.optInt("every", 0) * 60;
             }
         } catch (JSONException e) {
             engine = new RunEngine(this::say, null);
@@ -201,7 +203,7 @@ public class RunService extends Service implements LocationListener {
         long s = ms / 1000;
         String t = s >= 3600 ? String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) : String.format(Locale.US, "%d:%02d", s / 60, s % 60);
         String km = String.format(Locale.US, "%.2f km", engine.getDist() / 1000).replace('.', ',');
-        String txt = (engine.isPaused() ? "En pausa · " : "") + km + " · " + t + " · " + engine.getPhase().label;
+        String txt = (engine.isPaused() ? "En pausa · " : engine.isAutoPaused() ? "Pausa automática · " : "") + km + " · " + t + " · " + engine.getPhase().label;
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         try { nm.notify(NOTIF_ID, buildNotification(txt)); } catch (SecurityException ignored) {}
     }
@@ -276,6 +278,7 @@ public class RunService extends Service implements LocationListener {
             RunEngine.Phase p = e.getPhase();
             o.put("started", e.getStartWall() > 0);
             o.put("paused", e.isPaused());
+            o.put("auto", e.isAutoPaused());
             o.put("done", e.isWorkoutDone());
             o.put("dist", e.getDist());
             o.put("moving", e.getMovingMs());
@@ -296,8 +299,13 @@ public class RunService extends Service implements LocationListener {
             o.put("climb", e.getClimb());
             o.put("meta", meta);
             JSONArray sp = new JSONArray();
-            synchronized (e) { for (Long v : e.splits) sp.put(v); }
+            JSONArray lp = new JSONArray();
+            synchronized (e) {
+                for (Long v : e.splits) sp.put(v);
+                for (double[] l : e.laps) lp.put(new JSONArray().put((long) l[0]).put(Math.round(l[1])));
+            }
             o.put("splits", sp);
+            o.put("laps", lp);
             if (full) {
                 o.put("start", e.getStartWall());
                 JSONArray tr = new JSONArray();
@@ -334,6 +342,7 @@ public class RunService extends Service implements LocationListener {
 
     public void pauseRun() { main.post(() -> { if (engine != null) { engine.pause(); updateNotification(); } }); }
     public void resumeRun() { main.post(() -> { if (engine != null) { engine.resume(System.currentTimeMillis()); updateNotification(); } }); }
+    public void lapRun() { main.post(() -> { if (engine != null) engine.lap(); }); }
     public void skipPhase() { main.post(() -> { if (engine != null) engine.skip(); }); }
 
     /** Termina la carrera y devuelve todo (ruta incluida). Deja la voz acabar la frase final. */

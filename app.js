@@ -30,7 +30,7 @@ function parseTime(str){ // "22:30" o "1:45:00" -> segundos
 
 /* ====== Ajustes y datos guardados ====== */
 const KEY = 'tempo.v1';
-const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true}, awake:false, plan:null, custom:[], battAsked:false};
+const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0};
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
@@ -53,7 +53,11 @@ const DB = {
   del(id){ return this.tx('readwrite', s => s.delete(id)); }
 };
 let RUNS = [];
-async function loadRuns(){ try { RUNS = (await DB.all()) || []; } catch(e){ RUNS = []; } RUNS.sort((a, b) => b.start - a.start); }
+async function loadRuns(){
+  try { RUNS = (await DB.all()) || []; } catch(e){ RUNS = []; }
+  RUNS.sort((a, b) => b.start - a.start);
+  for (const r of RUNS) if (!r.best){ r.best = bestEfforts(r); try { await DB.put(r); } catch(e){} }
+}
 
 /* ====== Puente con Android (o simulación en el navegador) ====== */
 const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
@@ -90,7 +94,7 @@ function demoTempo(){
     const ph = w.phases[st.phaseIdx] || {label:'Carrera libre', kind:'run'};
     const o = {running:true, started:st.started, paused:st.paused, done:st.done, dist:st.dist, moving:st.moving, elapsed:st.moving,
       pace:Math.round(st.pace || 0), phaseIdx:st.phaseIdx, phaseCount:Math.max(1, w.phases.length), phaseLabel:ph.label, phaseKind:ph.kind, phaseT:ph.t || 0, phaseD:ph.d || 0,
-      pf:ph.pf || 0, ps:ph.ps || 0, phaseMs:st.phaseMs, phaseDist:st.phaseDist, acc:st.started ? 5 : Math.max(5, Math.round(40-(Date.now()-st.created)/100)), fixAge:500, climb:12, meta:w.meta, splits:st.splits.slice()};
+      pf:ph.pf || 0, ps:ph.ps || 0, phaseMs:st.phaseMs, phaseDist:st.phaseDist, acc:st.started ? 5 : Math.max(5, Math.round(40-(Date.now()-st.created)/100)), fixAge:500, climb:12, meta:w.meta, splits:st.splits.slice(), laps:st.laps.slice(), auto:false};
     if (full){ o.start = st.start; o.track = st.track.slice(); o.results = st.results.slice(); if (!st.done && w.phases.length) o.results.push({label:ph.label, kind:ph.kind, dist:Math.round(st.phaseDist), ms:st.phaseMs}); }
     return o;
   }
@@ -99,8 +103,9 @@ function demoTempo(){
     async requestPermissions(){ return {location:'granted', notifications:'granted'}; },
     async gpsEnabled(){ return {on:true}; }, async battery(){ return {free:true}; }, async askBattery(){}, async keepAwake(){}, async openLocationSettings(){},
     async speak({text}){ webSpeak(text); },
+    async lap(){ if (st && st.started){ const p = st.laps[st.laps.length-1] || [0, 0]; st.laps.push([st.moving, Math.round(st.dist)]); say('Vuelta '+st.laps.length+'.'); } },
     async share({name, text, mime}){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:mime})); a.download = name; a.click(); },
-    async prepare({workout}){ w = workout; st = {created:Date.now(), started:false, paused:false, done:false, dist:0, moving:0, phaseIdx:0, phaseMs:0, phaseDist:0, pace:0, splits:[], results:[], track:[], lat:42.2128, lon:-8.7525, head:0.3, seg:0}; },
+    async prepare({workout}){ w = workout; st = {created:Date.now(), started:false, paused:false, done:false, dist:0, moving:0, phaseIdx:0, phaseMs:0, phaseDist:0, pace:0, splits:[], laps:[], results:[], track:[], lat:42.2128, lon:-8.7525, head:0.3, seg:0}; },
     async go(){ if (!st) return; st.started = true; st.start = Date.now(); last = Date.now(); say((w.phases[0] && w.phases[0].say) || 'Empezamos.'); },
     async state(){
       if (!st) return {running:false, saved:false};
@@ -135,7 +140,7 @@ function sayFor(p){
   }
 }
 function compile(sess){
-  const P = pace5k();
+  const P = pace5k()*(sess.soft ? 1.03 : 1);
   return (sess.phases || []).map(p => {
     const zp = p.pf ? [p.pf, p.ps || p.pf] : zonePaces(p.z, P);
     const o = {label:p.label, kind:p.kind, t:p.t || 0, d:p.d || 0, pf:zp ? zp[0] : 0, ps:zp ? zp[1] : 0, z:p.z || null, walk:!!p.walk, test:p.test || 0};
@@ -171,6 +176,7 @@ function markPlan(ref, runId, on){
   const k = ref.w+'-'+ref.s;
   if (on === false) delete c.st.done[k]; else c.st.done[k] = runId || true;
   if (c.p.repeat && !nextSess(c.p, c.st)){ c.st.cycle = (c.st.cycle || 0)+1; c.st.done = {}; }
+  else if (!c.p.repeat && !nextSess(c.p, c.st) && !c.st.completed && on !== false){ c.st.completed = true; S.plansDone = (S.plansDone || 0)+1; }
   save();
 }
 
@@ -183,6 +189,7 @@ function go(tab){ TAB = tab; render(); $('#main').scrollTop = 0; }
 function render(){
   document.querySelectorAll('.tab').forEach(b => { if (b.dataset.tab === TAB) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('#main').innerHTML = VIEWS[TAB]();
+  if (TAB === 'historial' && HTAB === 'prog') setTimeout(drawProgress, 0);
 }
 function weekStart(t){ const d = new Date(t); d.setHours(0, 0, 0, 0); const wd = (d.getDay()+6)%7; d.setDate(d.getDate()-wd); return d.getTime(); }
 function sessItem(sess, extra, act, cls){
@@ -205,7 +212,7 @@ const VIEWS = {
       if (n){
         const s = c.p.weeks[n.w][n.s], e = estimate(s);
         h += '<p class="muted small">Semana '+(n.w+1)+' de '+c.p.weeks.length+' · sesión '+(n.s+1)+' de '+c.p.weeks[n.w].length+'</p><h2>'+esc(s.name)+'</h2><p class="sub">'+esc(s.desc)+'</p><p class="small muted">≈ '+Math.round(e.sec/60)+' min · '+fmtKm(e.m, 1)+' km</p>'
-          +'<div class="bar"><i style="width:'+Math.round(dn.n/dn.t*100)+'%"></i></div><button class="btn primary big" data-act="sess:'+c.p.id+':'+n.w+':'+n.s+'">Empezar</button>';
+          +'<div class="bar"><i style="width:'+Math.round(dn.n/dn.t*100)+'%"></i></div><button class="btn primary big" data-act="sess:'+c.p.id+':'+n.w+':'+n.s+'">Empezar</button>'+adaptNotes(c, n, dn);
       } else h += '<h2>¡Plan terminado!</h2><p class="sub">Has hecho las '+dn.t+' sesiones. Elige otro plan cuando quieras.</p><button class="btn" data-act="tab:planes">Ver planes</button>';
       h += '</div>';
     } else {
@@ -221,6 +228,10 @@ const VIEWS = {
       h += '<div>'+d+'<i class="'+(dayRuns.length ? 'on' : '')+(t0 === today.getTime() ? ' today' : '')+'">'+(dayRuns.length ? fmtKm(k, k >= 10000 ? 0 : 1) : '')+'</i></div>';
     });
     h += '</div><div class="stats"><div class="stat"><b>'+fmtKm(km, 1)+'</b><span>km</span></div><div class="stat"><b>'+week.length+'</b><span>carreras</span></div><div class="stat"><b>'+fmtHM(ms)+'</b><span>tiempo</span></div></div></div>';
+    h += loadCard(true);
+    const lw = weekSummary(RUNS, S, ws-7*864e5);
+    if (lw) h += '<div class="card"><h3>Tu semana pasada</h3>'+lw.slice(0, 3).map(l => '<p class="small">'+esc(l)+'</p>').join('')+'<button class="btn ghost sm" data-act="htabgo:prog">Ver progreso</button></div>';
+    shoeWarnings().forEach(w => { h += '<div class="card warn"><p class="small">'+esc(w)+'</p><button class="btn sm" data-act="tab:ajustes">Ver zapatillas</button></div>'; });
     if (RUNS[0]) h += '<div class="stack"><h3>Última carrera</h3>'+runItem(RUNS[0])+'</div>';
     if (!pace5k()) h += '<div class="card"><p class="small muted">Pon tu marca de 5K o 10K en Ajustes y Tempo te marcará los ritmos de cada entreno y te avisará si vas rápido o lento.</p><button class="btn sm" data-act="tab:ajustes">Poner mi marca</button></div>';
     return h;
@@ -248,13 +259,13 @@ const VIEWS = {
   },
   historial(){
     let h = '<div class="top"><span class="kick">Historial</span><h1>Tus carreras</h1></div>';
+    h += '<div class="seg"><button data-act="htab:runs" aria-pressed="'+(HTAB === 'runs')+'">Carreras</button><button data-act="htab:prog" aria-pressed="'+(HTAB === 'prog')+'">Progreso</button><button data-act="htab:logros" aria-pressed="'+(HTAB === 'logros')+'">Logros</button></div>';
+    if (HTAB === 'prog') return h+progressView();
+    if (HTAB === 'logros') return h+badgesView();
     if (!RUNS.length) return h+'<p class="empty">Aún no hay carreras. La primera que hagas aparecerá aquí con su mapa.</p>';
     const now = new Date(), m0 = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const month = RUNS.filter(r => r.start >= m0), tot = RUNS.reduce((a, r) => a+r.dist, 0);
-    let bestKm = 0, longest = RUNS[0];
-    RUNS.forEach(r => { if (r.dist > longest.dist) longest = r; (r.splitM === 1000 || !r.splitM) && (r.splits || []).forEach((t, i) => { const s = t-(i ? r.splits[i-1] : 0); if (!bestKm || s < bestKm) bestKm = s; }); });
     h += '<div class="stats"><div class="stat"><b>'+fmtKm(month.reduce((a, r) => a+r.dist, 0), 1)+'</b><span>km este mes</span></div><div class="stat"><b>'+fmtKm(tot, 0)+'</b><span>km en total</span></div><div class="stat"><b>'+RUNS.length+'</b><span>carreras</span></div></div>';
-    h += '<div class="stats two"><div class="stat"><b>'+(bestKm ? fmtPace(bestKm/1000) : '–')+'</b><span>mejor km</span></div><div class="stat"><b>'+fmtKm(longest.dist, 1)+'</b><span>km la más larga</span></div></div>';
     let cur = '';
     h += '<div class="list">';
     RUNS.forEach(r => {
@@ -280,16 +291,117 @@ const VIEWS = {
     const v = S.voice;
     const sw = (k, t, d) => '<label class="switch"><input type="checkbox" data-voice="'+k+'"'+(v[k] ? ' checked' : '')+'><span class="grow"><b>'+t+'</b><br><span class="small muted">'+d+'</span></span></label>';
     h += '<div class="card"><h3>Voz</h3>'+sw('km', 'Aviso en cada kilómetro', 'Tiempo total y ritmo del último kilómetro')+sw('phase', 'Cambios de fase', 'Qué toca ahora, cuánto dura y a qué ritmo')+sw('pace', 'Avisos de ritmo', 'Si vas más rápido o más lento que el objetivo')+sw('duck', 'Bajar la música al hablar', 'Spotify, YouTube Music… bajan un momento')
-      +'<div class="field"><span class="label">Aviso cada</span><div class="seg"><button data-act="split:1000" aria-pressed="'+(v.split !== 500)+'">1 km</button><button data-act="split:500" aria-pressed="'+(v.split === 500)+'">500 m</button></div></div>'
+      +'<div class="field"><span class="label">Parciales y aviso cada</span><div class="seg"><button data-act="split:1000" aria-pressed="'+(v.split === 1000)+'">1 km</button><button data-act="split:500" aria-pressed="'+(v.split === 500)+'">500 m</button><button data-act="split:1609" aria-pressed="'+(v.split === 1609)+'">1 milla</button></div></div>'
+      +'<div class="field"><span class="label">Aviso también por tiempo</span><div class="seg">'+[[0, 'No'], [5, 'Cada 5 min'], [10, 'Cada 10 min']].map(x => '<button data-act="every:'+x[0]+'" aria-pressed="'+((v.every || 0) === x[0])+'">'+x[1]+'</button>').join('')+'</div></div>'
       +'<div class="field"><span class="label">Margen antes de avisar de ritmo</span><div class="seg">'+[3, 5, 10].map(n => '<button data-act="tol:'+n+'" aria-pressed="'+(v.tol === n)+'">'+n+' s/km</button>').join('')+'</div></div>'
       +'<button class="btn" data-act="testvoice">Probar la voz</button></div>';
-    h += '<div class="card"><h3>Durante la carrera</h3><label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
+    h += '<div class="card"><h3>Durante la carrera</h3>'+sw('auto', 'Pausa automática', 'Se para sola en semáforos y paradas (no en las recuperaciones)')+'<label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
     if (NATIVE) h += '<button class="btn" data-act="battery">Que Android no corte la carrera</button><p class="small muted">Algunos móviles cierran apps en segundo plano para ahorrar batería. Permite que Tempo funcione sin restricciones.</p>';
-    h += '</div><div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
+    h += '</div>'+shoesCard()+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
     h += '<p class="small muted" style="text-align:center">Tempo · mapas © OpenStreetMap y CARTO</p>';
     return h;
   }
 };
+
+/* ====== Progreso, carga, plan adaptable, zapatillas ====== */
+let HTAB = 'runs', CHART = 'w';
+function loadCard(compact){
+  if (!RUNS.length) return '';
+  const L = loadState(RUNS), col = {ok:'var(--accent)', low:'var(--slow)', high:'var(--fast)', risk:'var(--danger)', nodata:'var(--muted)'}[L.state];
+  const lab = {ok:'Óptima', low:'Baja', high:'Alta', risk:'Muy alta', nodata:'—'}[L.state];
+  let h = '<div class="card'+(L.state === 'risk' ? ' warn' : '')+'"><div class="row"><h3 class="grow">Carga y recuperación</h3><span class="badge" style="color:'+col+'">'+lab+'</span></div><p class="small">'+esc(L.txt)+'</p>';
+  if (L.jump) h += '<p class="small" style="color:var(--fast)">Esta semana llevas '+fmtKm(L.thisKm, 1)+' km, más de un 30 % por encima de tu media ('+fmtKm(L.prev3, 1)+'). Subir tan rápido es la causa más común de lesión.</p>';
+  if (L.hoursHard < 36) h += '<p class="small muted">Tu última sesión dura fue hace '+Math.max(1, Math.round(L.hoursHard))+' h: hoy mejor suave o descanso.</p>';
+  if (!compact && L.state !== 'nodata') h += '<div class="stats two"><div class="stat"><b>'+L.acute+'</b><span>carga 7 días</span></div><div class="stat"><b>'+L.chronic+'</b><span>media semanal (4 sem.)</span></div></div><p class="small muted">Carga = minutos × esfuerzo (1-10). Sin esfuerzo anotado se estima por el tipo de sesión.</p>';
+  return h+'</div>';
+}
+function adaptNotes(c, n, dn){
+  let h = '';
+  const last = RUNS[0], daysOff = last ? (Date.now()-last.start)/864e5 : 0;
+  if (dn.n > 0 && daysOff >= 10 && n.w > 0)
+    h += '<div class="card warn"><p class="small">Llevas '+Math.floor(daysOff)+' días sin correr. Mejor retomar repitiendo la semana anterior que seguir donde lo dejaste.</p><button class="btn sm" data-act="planback">Repetir semana '+n.w+'</button></div>';
+  const rec = RUNS.slice(0, 3).filter(r => r.rpe), avg = rec.length >= 2 ? rec.reduce((a, r) => a+r.rpe, 0)/rec.length : 0;
+  const pain = RUNS.filter(r => r.start > Date.now()-5*864e5 && r.pain && r.pain.length).length;
+  const L = loadState(RUNS), s = c.p.weeks[n.w][n.s];
+  const hard = s.phases.some(p => p.kind === 'work') || estimate(s).sec > 70*60;
+  if (hard && (avg >= 8 || L.state === 'risk' || pain)){
+    const why = pain ? 'Has anotado molestias estos días' : avg >= 8 ? 'Tus últimas carreras te han costado mucho' : 'Tu carga ha subido demasiado rápido';
+    h += '<div class="card warn"><p class="small">'+why+'. Te propongo la versión suave de hoy: menos series y ritmos un 3 % más lentos.</p><button class="btn sm" data-act="soft:'+c.p.id+':'+n.w+':'+n.s+'">Hacer versión suave</button></div>';
+  }
+  const pr = predict(RUNS.filter(r => r.start > Date.now()-30*864e5), {}), P = pace5k();
+  if (pr[5000] && P && pr[5000]/1000 < P*5*0.98)
+    h += '<div class="card accent"><p class="small">Tu forma ha mejorado: tus carreras recientes apuntan a un 5K en '+fmtDur(pr[5000])+' (tu marca: '+fmtDur(P*5000)+'). Si actualizas, los ritmos del plan se ajustan.</p><button class="btn sm" data-act="usepred:'+Math.round(pr[5000]/1000)+'">Actualizar ritmos</button></div>';
+  return h;
+}
+/* Versión suave de una sesión: menos series y ritmos algo más lentos */
+function softer(sess){
+  const ph = JSON.parse(JSON.stringify(sess.phases)), works = ph.filter(p => p.kind === 'work').length;
+  let out = ph;
+  if (works >= 3){
+    const keep = Math.ceil(works*0.7); let seen = 0; out = [];
+    for (let i = 0; i < ph.length; i++){
+      const p = ph[i];
+      if (p.kind === 'work'){ seen++; if (seen > keep) continue; p.label = p.label.replace(/ de \d+$/, ' de '+keep); }
+      if (p.kind === 'rest' && seen >= keep) continue;
+      out.push(p);
+    }
+  } else out.forEach(p => { if ((p.kind === 'work' || p.kind === 'run') && p.t > 600) p.t = Math.round(p.t*0.75/60)*60; if ((p.kind === 'work' || p.kind === 'run') && p.d > 3000) p.d = Math.round(p.d*0.75/500)*500; });
+  return {name:sess.name+' (suave)', desc:'Versión suave', phases:out, soft:true};
+}
+function progressView(){
+  if (!RUNS.length) return '<p class="empty">Cuando tengas carreras verás aquí tu evolución, récords y predicciones.</p>';
+  let h = '<div class="card"><div class="row"><h3 class="grow">Kilómetros</h3><div class="seg" style="width:170px"><button data-act="chart:w" aria-pressed="'+(CHART === 'w')+'">Semanas</button><button data-act="chart:m" aria-pressed="'+(CHART === 'm')+'">Meses</button></div></div><canvas class="chart" id="bars"></canvas></div>';
+  h += loadCard(false);
+  const ws = weekStart(Date.now()), lw = weekSummary(RUNS, S, ws-7*864e5), tw = weekSummary(RUNS, S, ws);
+  if (tw) h += '<div class="card"><h3>Esta semana</h3>'+tw.map(l => '<p class="small">'+esc(l)+'</p>').join('')+'</div>';
+  if (lw) h += '<div class="card"><h3>La semana pasada</h3>'+lw.map(l => '<p class="small">'+esc(l)+'</p>').join('')+'</div>';
+  const rec = records(RUNS);
+  h += '<div class="card"><h3>Récords personales</h3>';
+  if (!Object.keys(rec).length) h += '<p class="small muted">Se detectan solos en cada carrera: tu mejor 1K, milla, 5K, 10K, media y maratón.</p>';
+  else { h += '<table class="tbl">'; DIST_REC.forEach(d => { const x = rec[d.m]; if (x) h += '<tr><td>'+d.name+'</td><td class="r"><b>'+fmtDur(x.ms)+'</b></td><td class="r muted small">'+fmtPace(x.ms/d.m)+' /km</td><td class="r"><button class="btn ghost sm" data-act="run:'+x.id+'">'+fmtDate(x.start, {day:'numeric', month:'short'})+'</button></td></tr>'; }); h += '</table>'; }
+  h += '</div>';
+  const pr = predict(RUNS, S);
+  if (Object.keys(pr).length){
+    h += '<div class="card"><h3>Predicción de tiempos</h3><p class="small muted">Según tus mejores esfuerzos de los últimos 4 meses. Las distancias largas exigen haber entrenado para ellas.</p><table class="tbl">';
+    [[5000, '5K'], [10000, '10K'], [21097, 'Media maratón'], [42195, 'Maratón']].forEach(([m, n]) => { if (pr[m]) h += '<tr><td>'+n+'</td><td class="r"><b>'+fmtDur(pr[m])+'</b></td><td class="r muted small">'+fmtPace(pr[m]/m)+' /km</td></tr>'; });
+    h += '</table>'+(pr[5000] ? '<button class="btn sm" data-act="usepred:'+Math.round(pr[5000]/1000)+'">Usar el 5K estimado para mis ritmos</button>' : '')+'</div>';
+  }
+  const pp = painPatterns(RUNS, S.shoes);
+  h += '<div class="card"><h3>Molestias</h3>';
+  if (!pp.length) h += '<p class="small muted">Sin molestias anotadas en los últimos 60 días. Anótalas al terminar cada carrera para ver si se repiten.</p>';
+  else pp.forEach(x => { h += '<p class="small"><b>'+esc(x.zone)+'</b>: '+x.n+(x.n === 1 ? ' vez' : ' veces')+', la última el '+fmtDate(x.last, {day:'numeric', month:'short'})+(x.notes.length ? ' · '+esc(x.notes.join(' · ')) : '')+'</p>'; });
+  return h+'</div>';
+}
+function drawProgress(){
+  const c = $('#bars'); if (!c) return;
+  const labels = [], vals = [];
+  if (CHART === 'w'){
+    const ws = weekStart(Date.now());
+    for (let i = 11; i >= 0; i--){ const a = ws-i*7*864e5; labels.push(new Date(a).getDate()+'/'+(new Date(a).getMonth()+1)); vals.push(RUNS.filter(r => r.start >= a && r.start < a+7*864e5).reduce((x, r) => x+r.dist, 0)/1000); }
+  } else {
+    const now = new Date();
+    for (let i = 11; i >= 0; i--){ const a = new Date(now.getFullYear(), now.getMonth()-i, 1), b = new Date(now.getFullYear(), now.getMonth()-i+1, 1); labels.push(a.toLocaleDateString('es-ES', {month:'short'}).replace('.', '')); vals.push(RUNS.filter(r => r.start >= a.getTime() && r.start < b.getTime()).reduce((x, r) => x+r.dist, 0)/1000); }
+  }
+  drawBars(c, labels, vals, 11);
+}
+function badgesView(){
+  const got = badges(RUNS, S);
+  return '<p class="sub">'+got.length+' de '+BADGES.length+' logros</p><div class="badges">'+BADGES.map(b => '<div class="bdg'+(got.includes(b.id) ? ' on' : '')+'"><i>'+(got.includes(b.id) ? '★' : '☆')+'</i><span>'+esc(b.name)+'</span></div>').join('')+'</div>';
+}
+function shoeKm(sh){ return (sh.startKm || 0)*1000+RUNS.filter(r => r.shoe === sh.id).reduce((a, r) => a+r.dist, 0); }
+function shoeWarnings(){
+  return S.shoes.filter(x => !x.retired).map(x => { const k = shoeKm(x)/1000, lim = x.limit || 700; return k >= lim ? 'Tus '+x.name+' llevan '+Math.round(k)+' km: han pasado su límite de '+lim+'. Toca cambiarlas.' : k >= lim*0.9 ? 'Tus '+x.name+' llevan '+Math.round(k)+' de '+lim+' km: ve pensando en unas nuevas.' : ''; }).filter(Boolean);
+}
+function shoesCard(){
+  let h = '<div class="card"><h3>Zapatillas</h3><p class="small muted">Cada carrera suma a las predeterminadas. Te aviso cuando se acerquen a su límite (unos 600-800 km).</p>';
+  S.shoes.forEach(x => {
+    const k = shoeKm(x)/1000, lim = x.limit || 700, def = S.shoeDefault === x.id;
+    h += '<div class="stack" style="gap:6px;opacity:'+(x.retired ? .5 : 1)+'"><div class="row"><b class="grow">'+esc(x.name)+(def ? ' <span class="badge">Predeterminadas</span>' : '')+(x.retired ? ' <span class="badge grey">Retiradas</span>' : '')+'</b><span class="num small">'+Math.round(k)+' / '+lim+' km</span></div><div class="bar"><i style="width:'+Math.min(100, Math.round(k/lim*100))+'%;background:'+(k >= lim ? 'var(--danger)' : k >= lim*0.9 ? 'var(--fast)' : 'var(--accent)')+'"></i></div>'
+      +(x.retired ? '' : '<div class="row">'+(def ? '' : '<button class="btn sm" data-act="shoedef:'+x.id+'">Usar por defecto</button>')+'<button class="btn sm ghost" data-act="shoeret:'+x.id+'">Retirar</button></div>')+'</div>';
+  });
+  h += '<div class="row"><input class="input grow" id="shname" placeholder="Nombre (ej. Pegasus 41)"><input class="input num" id="shlim" style="width:90px" inputmode="numeric" placeholder="700"></div><div class="row"><input class="input num grow" id="shstart" inputmode="numeric" placeholder="Km que ya tienen (opcional)"><button class="btn" data-act="shoeadd">Añadir</button></div>';
+  return h+'</div>';
+}
 
 /* ====== Hojas: plan, sesión, carrera libre, creador ====== */
 function openPlan(id){
@@ -450,14 +562,17 @@ function drawRun(s){
       +'<div class="left" id="rleft"></div><div class="pbar"><i id="rbar"></i></div>'
       +'<div class="target" id="rtarget"></div>'
       +'<div class="grid"><div class="cell"><b id="rtime"></b><span>Tiempo</span></div><div class="cell"><b id="rdist"></b><span>Km</span></div><div class="cell"><b id="rpace"></b><span>Ritmo actual</span></div><div class="cell"><b id="ravg"></b><span>Ritmo medio</span></div></div>'
-      +'<p class="next" id="rnext"></p>'
-      +'<div class="ctl"><button class="btn primary big" id="rpause" data-act="pause"></button><button class="btn big" id="rskip" data-act="skip">Siguiente</button><button class="btn danger" data-act="end" style="grid-column:span 2">Terminar</button></div>';
+      +'<p class="next" id="rlap"></p><p class="next" id="rnext"></p>'
+      +'<div class="ctl"><button class="btn primary big" id="rpause" data-act="pause"></button><button class="btn big" data-act="lap">Vuelta</button><button class="btn big" id="rskip" data-act="skip">Siguiente</button><button class="btn danger big" id="rend" data-act="end">Terminar</button></div>';
   }
   const meta = s.meta || {}, phases = meta.phases || [], free = !phases.length || (phases.length === 1 && !phases[0].t && !phases[0].d);
-  R.className = 'k-'+(s.done ? 'run' : s.phaseKind)+(s.paused ? ' paused' : '');
+  R.className = 'k-'+(s.done ? 'run' : s.phaseKind)+(s.paused || s.auto ? ' paused' : '');
   $('#rgps').innerHTML = g.html;
   $('#rn').textContent = free ? (meta.name || 'Carrera libre') : s.done ? 'Entreno completado' : 'Fase '+(s.phaseIdx+1)+' de '+s.phaseCount;
-  $('#rname').textContent = s.paused ? 'En pausa' : s.done ? 'Sigue a tu aire' : s.phaseLabel;
+  $('#rname').textContent = s.paused ? 'En pausa' : s.auto ? 'Pausa automática' : s.done ? 'Sigue a tu aire' : s.phaseLabel;
+  const laps = s.laps || [];
+  if (laps.length){ const l = laps[laps.length-1], ld = s.dist-l[1], lm = s.moving-l[0]; $('#rlap').textContent = 'Vuelta '+(laps.length+1)+' · '+(ld >= 1000 ? fmtKm(ld)+' km' : Math.round(ld)+' m')+' · '+fmtDur(lm)+' · '+fmtPace(paceOf(lm, ld))+' /km'; }
+  else $('#rlap').textContent = '';
   let left, lab, frac = 0;
   if (!s.done && s.phaseT){ const r = s.phaseT*1000-s.phaseMs; left = fmtDur(r); lab = 'quedan'; frac = s.phaseMs/(s.phaseT*1000); }
   else if (!s.done && s.phaseD){ const r = Math.max(0, s.phaseD-s.phaseDist); left = r >= 1000 ? fmtKm(r) : Math.round(r)+''; lab = r >= 1000 ? 'km por delante' : 'metros por delante'; frac = s.phaseDist/s.phaseD; }
@@ -481,7 +596,7 @@ function drawRun(s){
   $('#rpause').textContent = s.paused ? 'Seguir' : 'Pausa';
   $('#rpause').className = 'btn big '+(s.paused ? 'primary' : '');
   $('#rskip').hidden = free || s.done;
-  $('#rpause').style.gridColumn = (free || s.done) ? 'span 2' : '';
+  $('#rend').style.gridColumn = (free || s.done) ? 'span 2' : '';
 }
 async function finishRun(discard){
   closeSheet();
@@ -490,15 +605,48 @@ async function finishRun(discard){
   closeRun();
   if (discard){ toast('Carrera descartada'); return; }
   if (!r || !r.start){ toast('La carrera no llegó a empezar'); return; }
-  const run = buildRun(r, meta);
-  await DB.put(run); nsafe(T.clearSaved());
-  if (meta.ref) markPlan(meta.ref, run.id);
-  await loadRuns(); render(); openDetail(run.id);
+  const run = await saveNewRun(buildRun(r, meta));
+  nsafe(T.clearSaved());
+  openDetail(run.id);
+  openRpe(run, true);
+}
+/* Guarda una carrera nueva: récords, logros y plan */
+async function saveNewRun(run){
+  const recBefore = records(RUNS), badBefore = badges(RUNS, S);
+  run.best = bestEfforts(run);
+  run.newRecords = DIST_REC.filter(d => run.best[d.m] && (!recBefore[d.m] || run.best[d.m] < recBefore[d.m].ms) && RUNS.length).map(d => d.name);
+  await DB.put(run);
+  if (run.ref) markPlan(run.ref, run.id);
+  await loadRuns();
+  const got = badges(RUNS, S).filter(b => !badBefore.includes(b)).map(b => BADGES.find(x => x.id === b).name);
+  const msgs = [];
+  if (run.newRecords.length) msgs.push('¡Récord en '+run.newRecords.join(', ')+'!');
+  if (got.length && RUNS.length > 1) msgs.push('Logro: '+got.join(', '));
+  if (msgs.length) toast(msgs.join(' · '));
+  render();
+  return run;
 }
 function buildRun(r, meta){
   meta = r.meta || meta || {};
   return {id:'r'+r.start, start:r.start, name:meta.name || 'Carrera', ref:meta.ref || null, phases:meta.phases || [], dist:r.dist || 0, moving:r.moving || 0, elapsed:r.elapsed || 0,
-    climb:Math.round(r.climb || 0), splits:r.splits || [], splitM:S.voice.split || 1000, results:r.results || [], track:r.track || []};
+    climb:Math.round(r.climb || 0), splits:r.splits || [], splitM:S.voice.split || 1000, laps:r.laps || [], results:r.results || [], track:r.track || [],
+    shoe:(S.shoes.find(x => x.id === S.shoeDefault && !x.retired) || {}).id || null};
+}
+/* Sensaciones al terminar: esfuerzo percibido (RPE) y molestias */
+let RPE = null;
+function openRpe(run, fresh){
+  RPE = {id:run.id, rpe:run.rpe || 0, pain:(run.pain || []).slice(), note:run.painNote || '', fresh:!!fresh};
+  drawRpe();
+}
+const RPE_TXT = ['', 'Muy fácil', 'Fácil', 'Cómodo', 'Moderado', 'Algo duro', 'Duro', 'Muy duro', 'Muy, muy duro', 'Casi al máximo', 'Al máximo'];
+function drawRpe(){
+  const fresh = RPE.fresh;
+  sheet('<span class="kick">'+(fresh ? '¡Carrera guardada!' : 'Sensaciones')+'</span><h2>¿Cómo te has sentido?</h2><p class="small muted">Esfuerzo de 1 (muy fácil) a 10 (al máximo). Sirve para calcular tu carga y ajustar el plan.</p>'
+    +'<div class="rpe">'+[1,2,3,4,5,6,7,8,9,10].map(n => '<button class="chip" data-act="rpe:'+n+'" aria-pressed="'+(RPE.rpe === n)+'">'+n+'</button>').join('')+'</div>'
+    +'<p class="sub" style="min-height:1.4em">'+(RPE.rpe ? RPE.rpe+' · '+RPE_TXT[RPE.rpe] : '')+'</p>'
+    +'<h3>¿Alguna molestia?</h3><div class="chips">'+PAIN_ZONES.map(z => '<button class="chip" data-act="pain:'+z+'" aria-pressed="'+RPE.pain.includes(z)+'">'+z+'</button>').join('')+'</div>'
+    +(RPE.pain.length ? '<input class="input" id="painnote" placeholder="Nota (opcional): lado, cuándo empezó…" value="'+esc(RPE.note)+'">' : '')
+    +'<div class="btns"><button class="btn" data-act="rpeskip">'+(fresh ? 'Ahora no' : 'Cancelar')+'</button><button class="btn primary" data-act="rpesave">Guardar</button></div>');
 }
 
 /* ====== Detalle de una carrera ====== */
@@ -513,6 +661,10 @@ function openDetail(id){
   if (r.track.length > 1) h += '<div class="map" id="map"></div>';
   h += '<div class="stats"><div class="stat"><b>'+fmtKm(r.dist)+'</b><span>km</span></div><div class="stat"><b>'+fmtDur(r.moving)+'</b><span>tiempo</span></div><div class="stat"><b>'+fmtPace(paceOf(r.moving, r.dist))+'</b><span>ritmo /km</span></div></div>';
   h += '<div class="stats"><div class="stat"><b>'+fmtDur(r.elapsed || r.moving)+'</b><span>total con pausas</span></div><div class="stat"><b>'+(r.climb || 0)+'</b><span>m de subida</span></div><div class="stat"><b>'+Math.round(r.dist/1000*62)+'</b><span>kcal aprox.</span></div></div>';
+  if (r.newRecords && r.newRecords.length) h += '<div class="card accent"><h3>Récord personal</h3><p>'+esc(r.newRecords.join(', '))+'</p></div>';
+  const shoe = S.shoes.find(x => x.id === r.shoe);
+  h += '<div class="card"><div class="row"><div class="grow"><b>Sensaciones</b><br><span class="small muted">'+(r.rpe ? 'Esfuerzo '+r.rpe+' de 10 · '+RPE_TXT[r.rpe] : 'Sin anotar')+(r.pain && r.pain.length ? ' · molestias: '+esc(r.pain.join(', ').toLowerCase()) : '')+'</span>'+(r.painNote ? '<br><span class="small muted">'+esc(r.painNote)+'</span>' : '')+'</div><button class="btn sm" data-act="rpeedit">'+(r.rpe ? 'Cambiar' : 'Anotar')+'</button></div>'
+    +'<div class="row"><div class="grow"><b>Zapatillas</b><br><span class="small muted">'+(shoe ? esc(shoe.name) : 'Ninguna')+'</span></div>'+(S.shoes.some(x => !x.retired) ? '<button class="btn sm" data-act="shoepick">Cambiar</button>' : '<button class="btn sm" data-act="tab:ajustes">Añadir</button>')+'</div></div>';
   const test = (r.phases || []).findIndex(p => p.test);
   if (test >= 0 && r.results[test] && r.results[test].dist >= r.phases[test].test*0.97){
     const res = r.results[test], tt = Math.round(res.ms/1000*r.phases[test].test/res.dist);
@@ -520,12 +672,20 @@ function openDetail(id){
   }
   const pts = paceSeries(r);
   if (pts.length > 4) h += '<div class="card"><h3>Ritmo</h3><canvas class="chart" id="chart"></canvas><p class="small muted">Más arriba = más rápido.</p></div>';
+  const alt = altSeries(r);
+  if (alt.length > 4) h += '<div class="card"><h3>Altimetría</h3><canvas class="chart" id="altc"></canvas><p class="small muted">Altitud del GPS, suavizada: orientativa.</p></div>';
+  if (r.laps && r.laps.length){
+    const L = r.laps.concat([[r.moving, r.dist]]);
+    h += '<div class="card"><h3>Vueltas</h3><table class="tbl"><tr><th>Vuelta</th><th class="r">Dist.</th><th class="r">Tiempo</th><th class="r">Ritmo</th></tr>';
+    L.forEach((l, i) => { const p = i ? L[i-1] : [0, 0], d = l[1]-p[1], ms = l[0]-p[0]; if (d < 5 && i === L.length-1) return; h += '<tr><td>'+(i+1)+'</td><td class="r">'+(d >= 1000 ? fmtKm(d)+' km' : Math.round(d)+' m')+'</td><td class="r">'+fmtDur(ms)+'</td><td class="r">'+fmtPace(paceOf(ms, d))+'</td></tr>'; });
+    h += '</table></div>';
+  }
   if (r.splits.length){
     const sm = r.splitM || 1000, rows = r.splits.map((t, i) => ({n:(i+1)*sm, ms:t-(i ? r.splits[i-1] : 0), m:sm}));
     const restM = r.dist-r.splits.length*sm; if (restM > 50) rows.push({n:r.dist, ms:r.moving-r.splits[r.splits.length-1], m:restM, part:true});
     const paces = rows.map(x => x.ms/x.m), best = Math.min.apply(null, paces.slice(0, r.splits.length)), worst = Math.max.apply(null, paces);
-    h += '<div class="card"><h3>Parciales</h3><table class="tbl"><tr><th>'+(sm === 1000 ? 'Km' : 'Tramo')+'</th><th class="r">Ritmo</th><th style="width:40%"></th><th class="r">Tiempo</th></tr>';
-    rows.forEach((x, i) => { const p = paces[i]; h += '<tr'+(p === best && !x.part ? ' class="best"' : '')+'><td>'+(x.part ? fmtKm(x.n, 2) : sm === 1000 ? i+1 : fmtKm(x.n, 1))+'</td><td class="r">'+fmtPace(p)+'</td><td><div class="pbar" style="width:'+Math.round(30+70*(worst-p)/Math.max(1, worst-best))+'%"></div></td><td class="r">'+fmtDur(x.ms)+'</td></tr>'; });
+    h += '<div class="card"><h3>Parciales</h3><table class="tbl"><tr><th>'+(sm === 1000 ? 'Km' : sm === 1609 ? 'Milla' : 'Tramo')+'</th><th class="r">Ritmo</th><th style="width:40%"></th><th class="r">Tiempo</th></tr>';
+    rows.forEach((x, i) => { const p = paces[i]; h += '<tr'+(p === best && !x.part ? ' class="best"' : '')+'><td>'+(x.part ? (sm === 1609 ? (x.n/1609).toFixed(2).replace('.', ',') : fmtKm(x.n, 2)) : sm === 1000 || sm === 1609 ? i+1 : fmtKm(x.n, 1))+'</td><td class="r">'+fmtPace(p)+'</td><td><div class="pbar" style="width:'+Math.max(4, Math.min(100, Math.round(30+70*(worst-p)/Math.max(1, worst-best))))+'%"></div></td><td class="r">'+fmtDur(x.ms)+'</td></tr>'; });
     h += '</table></div>';
   }
   if (r.phases.length > 1 && r.results.length){
@@ -541,6 +701,7 @@ function openDetail(id){
   el.innerHTML = h;
   if (r.track.length > 1) setTimeout(() => drawMap(r), 30);
   if (pts.length > 4) setTimeout(() => drawChart(pts), 30);
+  if (alt.length > 4) setTimeout(() => drawAlt($('#altc'), alt), 30);
 }
 function closeDetail(){ if (MAP){ MAP.remove(); MAP = null; } $('#detail').hidden = true; $('#detail').innerHTML = ''; DETAIL = null; }
 function drawMap(r){
@@ -629,6 +790,30 @@ async function act(a, el){
     case 'bsave': { const s = readBuilder(); S.custom.push({name:s.name, desc:s.desc, phases:s.phases}); save(); closeSheet(); render(); toast('Entreno guardado'); break; }
     case 'bgo': startSession(readBuilder(), null); break;
     case 'go': nsafe(T.go()); setTimeout(poll, 150); break;
+    case 'lap': nsafe(T.lap()); setTimeout(poll, 150); break;
+    case 'htab': HTAB = v[0]; render(); break;
+    case 'htabgo': HTAB = v[0]; go('historial'); break;
+    case 'chart': CHART = v[0]; render(); break;
+    case 'every': S.voice.every = +v[0]; save(); render(); break;
+    case 'rpe': RPE.note = $('#painnote') ? $('#painnote').value : RPE.note; RPE.rpe = +v[0]; drawRpe(); break;
+    case 'pain': { RPE.note = $('#painnote') ? $('#painnote').value : RPE.note; const z = v[0], i = RPE.pain.indexOf(z); if (i >= 0) RPE.pain.splice(i, 1); else RPE.pain.push(z); drawRpe(); break; }
+    case 'rpeskip': closeSheet(); break;
+    case 'rpesave': {
+      const run = RUNS.find(x => x.id === RPE.id); if (!run) { closeSheet(); break; }
+      run.rpe = RPE.rpe || 0; run.pain = RPE.pain; run.painNote = $('#painnote') ? $('#painnote').value.trim() : '';
+      await DB.put(run); closeSheet(); await loadRuns(); render(); if (DETAIL) openDetail(run.id);
+      if (run.pain.length){ const pp = painPatterns(RUNS, S.shoes).filter(x => run.pain.includes(x.zone) && x.n >= 3); if (pp.length) toast(pp[0].zone+': '+pp[0].n+' veces en 60 días. Si no mejora, consulta a un fisio.'); }
+      break;
+    }
+    case 'rpeedit': if (DETAIL) openRpe(DETAIL, false); break;
+    case 'shoepick': if (DETAIL) sheet('<h2>Zapatillas de esta carrera</h2><div class="list">'+S.shoes.filter(x => !x.retired || x.id === DETAIL.shoe).map(x => '<button class="item'+(x.id === DETAIL.shoe ? ' on' : '')+'" data-act="shoeset:'+x.id+'"><span class="grow t">'+esc(x.name)+'</span></button>').join('')+'<button class="item" data-act="shoeset:"><span class="grow t">Ninguna</span></button></div><button class="btn" data-act="close">Cancelar</button>'); break;
+    case 'shoeset': DETAIL.shoe = v[0] || null; await DB.put(DETAIL); closeSheet(); await loadRuns(); openDetail(DETAIL.id); break;
+    case 'shoeadd': { const n = $('#shname').value.trim(); if (!n){ toast('Pon un nombre'); return; } const id = 's'+Date.now(); S.shoes.push({id, name:n, limit:Math.max(100, parseInt($('#shlim').value, 10) || 700), startKm:Math.max(0, parseInt($('#shstart').value, 10) || 0)}); if (!S.shoeDefault || !S.shoes.find(x => x.id === S.shoeDefault && !x.retired)) S.shoeDefault = id; save(); render(); toast('Zapatillas añadidas'); break; }
+    case 'shoedef': S.shoeDefault = v[0]; save(); render(); break;
+    case 'shoeret': { const x = S.shoes.find(y => y.id === v[0]); if (x){ x.retired = true; if (S.shoeDefault === x.id){ const o = S.shoes.find(y => !y.retired); S.shoeDefault = o ? o.id : null; } save(); render(); } break; }
+    case 'planback': { const c = curPlan(), n = nextSess(c.p, c.st); if (n && n.w > 0){ for (let w = n.w-1; w < c.p.weeks.length; w++) c.p.weeks[w].forEach((x, k) => { delete c.st.done[w+'-'+k]; }); save(); render(); toast('Repites la semana '+n.w); } break; }
+    case 'soft': { const p = planById(v[0]); openSess(softer(p.weeks[+v[1]][+v[2]]), {plan:v[0], w:+v[1], s:+v[2]}); break; }
+    case 'usepred': S.t5k = +v[0]; S.ref = '5k'; save(); render(); toast('Marca de 5K: '+fmtDur(S.t5k*1000)+'. Ritmos recalculados'); break;
     case 'pause': nsafe(RS && RS.paused ? T.resume() : T.pause()); setTimeout(poll, 150); break;
     case 'skip': sheet('<h2>¿Pasar a la siguiente fase?</h2><p class="sub">Terminas «'+esc(RS ? RS.phaseLabel : '')+'» ahora.</p><div class="btns"><button class="btn primary" data-act="skipok">Sí, siguiente</button><button class="btn" data-act="close">No</button></div>'); break;
     case 'skipok': closeSheet(); nsafe(T.skip()); setTimeout(poll, 150); break;
@@ -653,7 +838,7 @@ async function act(a, el){
     case 'battery': nsafe(T.askBattery()); break;
     case 'export': { const runs = await DB.all(); nsafe(T.share({name:'tempo-copia-'+new Date().toISOString().slice(0, 10)+'.json', text:JSON.stringify({app:'tempo', v:1, settings:S, runs}), mime:'application/json'})); break; }
     case 'import': $('#importf').click(); break;
-    case 'rec-save': { const run = buildRun(RECOVERED, RECOVERED.meta); run.name += ' (recuperada)'; await DB.put(run); if (RECOVERED.meta && RECOVERED.meta.ref) markPlan(RECOVERED.meta.ref, run.id); RECOVERED = null; nsafe(T.clearSaved()); await loadRuns(); render(); toast('Carrera guardada'); break; }
+    case 'rec-save': { const run = buildRun(RECOVERED, RECOVERED.meta); run.name += ' (recuperada)'; RECOVERED = null; await saveNewRun(run); nsafe(T.clearSaved()); toast('Carrera guardada'); break; }
     case 'rec-drop': RECOVERED = null; nsafe(T.clearSaved()); render(); break;
   }
 }

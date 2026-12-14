@@ -3,7 +3,7 @@ import os, shutil
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 W = 'www'
 shutil.rmtree(W, ignore_errors=True); os.makedirs(W)
-for f in ['index.html', 'app.js', 'planes.js']:
+for f in ['index.html', 'app.js', 'planes.js', 'progreso.js']:
     shutil.copy('../' + f, W + '/' + f)
 for d in ['fonts', 'icons', 'vendor']:
     shutil.copytree('../' + d, W + '/' + d)

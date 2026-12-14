@@ -7,6 +7,7 @@
 var ZONAS = {
   facil:  {lo:1.22, hi:1.32, name:'Suave',              talk:'suave'},
   largo:  {lo:1.25, hi:1.35, name:'Tirada larga',       talk:'suave de tirada larga'},
+  maraton:{lo:1.14, hi:1.17, name:'Ritmo maratón',      talk:'ritmo de maratón'},
   media:  {lo:1.09, hi:1.12, name:'Ritmo media',        talk:'ritmo de media maratón'},
   umbral: {lo:1.05, hi:1.08, name:'Umbral',             talk:'ritmo umbral'},
   r10k:   {lo:1.03, hi:1.05, name:'Ritmo 10K',          talk:'ritmo 10K'},
@@ -194,7 +195,42 @@ PLANES.push({id:'marca', name:'Bajar marca en 5K y 10K', sub:'Para ir a por tu m
     weeks:weeks});
 })();
 
-/* 6 · Mantenimiento · ciclo de 4 semanas que se repite */
+/* 6 · Maratón · 16 semanas, 4 días */
+(function(){
+  var easy=[40,40,45,40,45,50,50,45,50,55,55,45,50,45,40,30];
+  var longKm=[14,16,18,14,20,22,24,18,26,28,30,22,32,24,16];
+  var q=[
+    S('Umbral', P.warm(), P.tempo(20), P.cool()),
+    S('Series a ritmo 10K', P.warm(), P.reps(6,{d:1000},'r10k',90), P.cool()),
+    S('Ritmo maratón', P.warm(), P.tempo(30,'maraton'), P.cool()),
+    S('Fartlek', P.warm(), P.fartlek(8,2,1), P.cool()),
+    S('Umbral partido', P.warm(), P.reps(3,{t:600},'umbral',120), P.cool()),
+    S('Bloques a ritmo media', P.warm(), P.reps(3,{d:3000},'media',120), P.cool()),
+    S('Series largas', P.warm(), P.reps(5,{d:1600},'r10k',120), P.cool()),
+    S('Rodaje con progresiones', P.easy(40), P.strides(6)),
+    S('Ritmo maratón largo', P.warm(), P.km(12,'maraton'), P.cool()),
+    S('Umbral', P.warm(), P.tempo(30), P.cool()),
+    S('Bloques a ritmo media', P.warm(), P.reps(2,{d:6000},'media',180), P.cool()),
+    S('Fartlek', P.warm(), P.fartlek(10,1,1), P.cool()),
+    S('Ritmo maratón largo', P.warm(), P.km(14,'maraton'), P.cool()),
+    S('Umbral partido', P.warm(), P.reps(2,{t:900},'umbral',180), P.cool()),
+    S('Ritmo maratón', P.warm(), P.km(8,'maraton'), P.cool()),
+    S('Activación', P.warm(), P.reps(4,{d:400},'r10k',90), P.cool())
+  ];
+  var weeks=[];
+  for(var i=0;i<16;i++){
+    var e1=S('Rodaje', P.easy(easy[i]));
+    var e2= i%2 ? S('Rodaje y progresiones', P.easy(Math.max(25,easy[i]-10)), P.strides(4)) : S('Rodaje', P.easy(Math.max(30,easy[i]-5)));
+    var lg = i<15 ? S('Tirada larga', P.km(longKm[i],'largo')) : S('Maratón', P.km(42.195,'maraton','Maratón',42195));
+    if(i===15) e2=S('Rodaje y progresiones', P.easy(20), P.strides(4));
+    weeks.push([e1, q[i], e2, lg]);
+  }
+  PLANES.push({id:'maraton', name:'Maratón', sub:'42,2 km en 16 semanas', level:'Avanzado', days:4,
+    desc:'Para quien ya corre una media con soltura. Cuatro días: dos rodajes, un día de calidad y la tirada larga, que sube hasta 32 km. Las semanas 4, 8 y 12 son de descarga, las 2 últimas bajan el volumen y la 16 termina con el maratón.',
+    weeks:weeks});
+})();
+
+/* 7 · Mantenimiento · ciclo de 4 semanas que se repite */
 PLANES.push({id:'mant', name:'Mantenimiento', sub:'3 días, sin fecha de fin', level:'Todos', days:3, repeat:true,
   desc:'Para estar en forma sin preparar nada: un rodaje, algo de ritmo y una tirada algo más larga. Son 4 semanas que se repiten.',
   weeks:[
