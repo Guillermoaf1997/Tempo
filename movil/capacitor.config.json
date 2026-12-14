@@ -1,0 +1,9 @@
+{
+  "appId": "com.guillermo.tempo",
+  "appName": "Tempo",
+  "webDir": "www",
+  "backgroundColor": "#0C0C0C",
+  "plugins": {
+    "SystemBars": { "insetsHandling": "css", "initialViewportFitValueHint": "cover", "style": "DARK" }
+  }
+}
