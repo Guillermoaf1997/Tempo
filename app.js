@@ -327,7 +327,7 @@ const VIEWS = {
     h += '<div class="card"><h3>Durante la carrera</h3>'+sw('auto', 'Pausa automática', 'Se para sola en semáforos y paradas (no en las recuperaciones)')+'<label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
     if (NATIVE) h += '<button class="btn" data-act="battery">Que Android no corte la carrera</button><p class="small muted">Algunos móviles cierran apps en segundo plano para ahorrar batería. Permite que Tempo funcione sin restricciones.</p>';
     h += '</div>'+hrCard()+shoesCard()+(NATIVE ? stravaCard() : '')+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
-    h += '<p class="small muted" style="text-align:center">Tempo · mapas © OpenStreetMap y CARTO</p>';
+    h += '<p class="small muted" style="text-align:center">Tempo · mapas de Esri y © OpenStreetMap</p>';
     return h;
   }
 };
@@ -1006,6 +1006,19 @@ function openDetail(id){
     });
   }
 }
+/* Mapa base sin clave: gris oscuro de Esri con nombres de calles; si falla, OpenStreetMap */
+function baseLayer(map){
+  const esri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom:16, maxNativeZoom:16, attribution:'Esri, HERE, Garmin, © OpenStreetMap'}).addTo(map);
+  const names = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, maxNativeZoom:16}).addTo(map);
+  map.setMaxZoom(19); esri.options.maxZoom = 19;
+  let errs = 0, switched = false;
+  esri.on('tileerror', () => {
+    if (switched || ++errs < 4) return;
+    switched = true; map.removeLayer(esri); map.removeLayer(names);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap', className:'osm-dark'}).addTo(map);
+  });
+}
+
 /* Mapa en directo durante la carrera */
 function drawLive(s){
   const R = $('#run');
@@ -1014,7 +1027,7 @@ function drawLive(s){
   if (!LIVE.on || !window.L) return;
   if (!LIVE.map){
     LIVE.map = L.map('rmap', {zoomControl:false, attributionControl:true});
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {subdomains:'abcd', maxZoom:19, attribution:'© OpenStreetMap © CARTO'}).addTo(LIVE.map);
+    baseLayer(LIVE.map);
     LIVE.map.on('dragstart', () => { LIVE.follow = false; });
     LIVE.lines = {}; LIVE.drawn = 0;
     const c = s.lat ? [s.lat, s.lon] : (LIVE.pts.length ? [LIVE.pts[LIVE.pts.length-1][0], LIVE.pts[LIVE.pts.length-1][1]] : [42.23, -8.72]);
@@ -1037,7 +1050,7 @@ function drawMap(r){
   if (MAP){ MAP.remove(); MAP = null; }
   if (!window.L || !$('#map') || $('#map')._leaflet_id) return;
   MAP = L.map('map', {zoomControl:false, attributionControl:true});
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {subdomains:'abcd', maxZoom:19, attribution:'© OpenStreetMap © CARTO'}).addTo(MAP);
+  baseLayer(MAP);
   const segs = {};
   r.track.forEach(p => { (segs[p[4] || 0] = segs[p[4] || 0] || []).push([p[0], p[1]]); });
   const all = [];
