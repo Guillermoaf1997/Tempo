@@ -44,8 +44,15 @@ jobs:
         working-directory: movil/android
         run: |
           chmod +x gradlew
-          # Si falla la descarga de Gradle (corte de red), lo reintenta
-          for i in 1 2 3; do ./gradlew --no-daemon assembleRelease && exit 0; echo "Reintento $i"; sleep 20; done; exit 1
+          # Si falla la descarga de Gradle (corte de red), lo reintenta; si es un error de código, lo muestra como aviso
+          for i in 1 2 3; do
+            ./gradlew --no-daemon assembleRelease 2>&1 | tee build.log
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then exit 0; fi
+            if ! grep -qiE "handshake|timed out|connection reset|could not (get|resolve|download)" build.log; then break; fi
+            echo "Reintento $i"; sleep 20
+          done
+          grep -E "^e: |error:|ERROR:|What went wrong|Execution failed" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:

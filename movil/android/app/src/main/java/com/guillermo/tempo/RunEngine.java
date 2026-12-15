@@ -22,6 +22,7 @@ public class RunEngine {
         public int paceFast = 0;         // ritmo objetivo: el más rápido permitido (s/km); 0 = sin objetivo
         public int paceSlow = 0;         // el más lento permitido (s/km)
         public String say = "";          // lo que se dice al empezar la fase
+        public int hrLo = 0, hrHi = 0;   // zona de pulso objetivo (0 = sin objetivo)
     }
 
     public static class PhaseResult {
@@ -37,6 +38,16 @@ public class RunEngine {
     public int paceCooldownS = 40;
     public boolean autoPause = true;
     public int timeEveryS = 0;           // aviso cada X segundos (0 = no)
+    public double altStep = 5;           // umbral para contar desnivel (2 m con barómetro, 5 m con GPS)
+    public int[] hrZ = null;             // pulso donde empiezan las zonas 2, 3, 4 y 5
+    public double[] ghostT = null, ghostD = null;   // carrera "fantasma": ms en movimiento y distancia
+    public volatile int hrNow = 0;
+    public final long[] zoneMs = new long[5];
+    public final List<long[]> hrSamples = new ArrayList<>();   // ms desde el inicio, pulso
+    private long hrSum = 0, hrN = 0; private int hrMax = 0;
+    private long stepsTotal = 0; private final long[] stepT = new long[160]; private int stepHead = 0, stepN = 0;
+    private double descent = 0; private double rawLat = Double.NaN, rawLon = Double.NaN;
+    private long lastHrSample = -10000;
 
     private final Voice voice;
     private final List<Phase> phases = new ArrayList<>();
@@ -114,6 +125,13 @@ public class RunEngine {
         }
         long beforeMs = movingMs;
         movingMs += dt;
+        int h = hrNow;
+        if (h > 0) {
+            hrSum += h; hrN++; if (h > hrMax) hrMax = h;
+            int z = 0; if (hrZ != null) for (int i = 0; i < hrZ.length; i++) if (h >= hrZ[i]) z = i + 1;
+            zoneMs[Math.min(4, z)] += dt;
+            if (now - startWall - lastHrSample >= 5000) { lastHrSample = now - startWall; hrSamples.add(new long[]{lastHrSample, h}); }
+        }
         if (timeEveryS > 0 && movingMs / (timeEveryS * 1000L) > beforeMs / (timeEveryS * 1000L)) {
             say(spokenTime(movingMs) + ". " + spokenKm(dist) + "." + (dist > 200 ? " Ritmo medio " + spokenPace(paceOf(movingMs, dist)) + "." : ""));
         }
@@ -124,6 +142,7 @@ public class RunEngine {
 
     public synchronized void location(double lat, double lon, double alt, float acc, float speed, long wallMs) {
         gpsAcc = Math.round(acc); lastFixWall = wallMs;
+        if (acc <= 60) { rawLat = lat; rawLon = lon; }
         if (speed >= 0) { lastSpeed = speed; lastSpeedWall = wallMs; }
         if (!started || paused) return;
         if (acc > 30) return;                                   // posición mala: se ignora
@@ -151,8 +170,8 @@ public class RunEngine {
         addPoint(lat, lon, rel, alt);
         if (!Double.isNaN(alt) && alt != 0) {
             if (Double.isNaN(altRef)) altRef = alt;
-            else if (alt - altRef > 3) { climb += alt - altRef; altRef = alt; }
-            else if (altRef - alt > 3) altRef = alt;
+            else if (alt - altRef > altStep) { climb += alt - altRef; altRef = alt; }
+            else if (altRef - alt > altStep) { descent += altRef - alt; altRef = alt; }
         }
         checkSplit(before);
         checkPhase();
@@ -189,13 +208,48 @@ public class RunEngine {
         if (!started) return;
         if (!workoutDone) recordPhase();
         say("Carrera terminada. " + spokenKm(dist) + " en " + spokenTime(movingMs) + "."
-                + (dist > 200 ? " Ritmo medio " + spokenPace(paceOf(movingMs, dist)) + "." : ""));
+                + (dist > 200 ? " Ritmo medio " + spokenPace(paceOf(movingMs, dist)) + "." : "") + ghostTalk());
     }
 
     // ---------- Lógica ----------
 
     private void addPoint(double lat, double lon, long rel, double alt) {
-        track.add(new double[]{lat, lon, rel, alt, segment});
+        track.add(new double[]{lat, lon, rel, alt, segment, hrNow, cadence()});
+    }
+
+    /** Un paso detectado por el sensor del móvil. */
+    public synchronized void step(long wallMs) {
+        if (!started || paused || autoPaused) return;
+        stepsTotal++;
+        stepT[stepHead] = wallMs; stepHead = (stepHead + 1) % stepT.length; if (stepN < stepT.length) stepN++;
+    }
+
+    /** Cadencia de los últimos 20 s, en pasos por minuto. */
+    public synchronized int cadence() {
+        if (stepN < 10) return 0;
+        long newest = stepT[(stepHead - 1 + stepT.length) % stepT.length];
+        if (System.currentTimeMillis() - newest > 4000 && lastTick - newest > 4000) return 0;
+        int n = 0;
+        for (int i = 0; i < stepN; i++) { long t = stepT[(stepHead - 1 - i + stepT.length * 2) % stepT.length]; if (newest - t <= 20000) n++; else break; }
+        return n < 10 ? 0 : (int) Math.round(n * 60000.0 / 20000.0);
+    }
+
+    public synchronized double ghostDist(long ms) {
+        if (ghostT == null || ghostT.length < 2) return -1;
+        if (ms >= ghostT[ghostT.length - 1]) return ghostD[ghostD.length - 1];
+        int lo = 0, hi = ghostT.length - 1;
+        while (hi - lo > 1) { int m = (lo + hi) / 2; if (ghostT[m] < ms) lo = m; else hi = m; }
+        double f = (ms - ghostT[lo]) / Math.max(1, ghostT[hi] - ghostT[lo]);
+        return ghostD[lo] + (ghostD[hi] - ghostD[lo]) * f;
+    }
+    /** Metros por delante (+) o por detrás (-) del fantasma; NaN si no hay fantasma. */
+    public synchronized double ghostDiff() { double g = ghostDist(movingMs); return g < 0 ? Double.NaN : dist - g; }
+    private String ghostTalk() {
+        double g = ghostDiff();
+        if (Double.isNaN(g)) return "";
+        int m = (int) Math.round(Math.abs(g) / 10.0) * 10;
+        if (m < 10) return " Vas igualado con tu fantasma.";
+        return " Vas " + m + " metros " + (g > 0 ? "por delante" : "por detrás") + " de tu fantasma.";
     }
 
     private void pushWindow() {
@@ -230,6 +284,8 @@ public class RunEngine {
             else txt = (splitM == 1000 ? "Kilómetro " + b : spokenKm(b * (double) splitM)) + ". "
                     + spokenTime(movingMs) + ". "
                     + "Último " + (splitM == 1000 ? "kilómetro" : "tramo") + " a " + spokenPace(paceOf(movingMs - prev, splitM)) + ".";
+            if (hrNow > 0) txt += " Pulso " + hrNow + ".";
+            txt += ghostTalk();
             say(txt);
         }
     }
@@ -281,6 +337,7 @@ public class RunEngine {
     private void checkPace() {
         if (!voicePace || workoutDone) return;
         Phase p = phases.get(phaseIdx);
+        if (p.hrLo > 0 && p.hrHi > 0) { checkHr(p); return; }
         if (p.paceFast <= 0 || p.paceSlow <= 0) return;
         long inMs = movingMs - phaseStartMs;
         if (inMs < 30000 || dist - phaseStartDist < 100) return;
@@ -302,6 +359,17 @@ public class RunEngine {
         }
     }
 
+    private void checkHr(Phase p) {
+        if (movingMs - phaseStartMs < 60000 || movingMs - lastPaceAlertMs < Math.max(60, paceCooldownS) * 1000L) return;
+        int h = hrNow;
+        if (h <= 0) { outSec = 0; return; }
+        int dir = h > p.hrHi + 3 ? 1 : h < p.hrLo - 3 ? -1 : 0;
+        if (dir == 0 || dir != outDir) { outDir = dir; outSec = dir == 0 ? 0 : 1; return; }
+        if (++outSec < 15) return;
+        outSec = 0; lastPaceAlertMs = movingMs;
+        say(dir > 0 ? "Pulso alto, " + h + ". Baja un poco el ritmo." : "Pulso bajo, " + h + ". Puedes apretar un poco.");
+    }
+
     private void say(String s) { if (voice != null && s != null && !s.isEmpty()) voice.say(s); }
 
     // ---------- Lectura del estado ----------
@@ -312,6 +380,13 @@ public class RunEngine {
     public synchronized long getStartWall() { return startWall; }
     public synchronized boolean isPaused() { return paused; }
     public synchronized boolean isAutoPaused() { return autoPaused; }
+    public synchronized double getDescent() { return descent; }
+    public synchronized double getRawLat() { return rawLat; }
+    public synchronized double getRawLon() { return rawLon; }
+    public synchronized int getHrAvg() { return hrN > 0 ? (int) Math.round((double) hrSum / hrN) : 0; }
+    public synchronized int getHrMax() { return hrMax; }
+    public synchronized long getSteps() { return stepsTotal; }
+    public synchronized int getCadAvg() { return movingMs > 60000 && stepsTotal > 0 ? (int) Math.round(stepsTotal / (movingMs / 60000.0)) : 0; }
     public synchronized boolean isWorkoutDone() { return workoutDone; }
     public synchronized int getPhaseIdx() { return phaseIdx; }
     public synchronized int getPhaseCount() { return phases.size(); }

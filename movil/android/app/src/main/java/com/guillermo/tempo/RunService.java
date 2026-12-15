@@ -9,6 +9,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -43,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Servicio en primer plano: mantiene el GPS y la voz funcionando con la pantalla apagada.
  * Android muestra una notificación fija mientras dura la carrera.
  */
-public class RunService extends Service implements LocationListener {
+public class RunService extends Service implements LocationListener, SensorEventListener {
 
     public static volatile RunService instance;
     public static final String SAVE_FILE = "carrera_en_curso.json";
@@ -58,6 +62,8 @@ public class RunService extends Service implements LocationListener {
     private LocationManager lm;
     private PowerManager.WakeLock wake;
     private int ticks = 0;
+    private SensorManager sm;
+    private boolean hasBaro = false; private double baroAlt = Double.NaN;
 
     // Voz
     private TextToSpeech tts;
@@ -76,6 +82,7 @@ public class RunService extends Service implements LocationListener {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (engine == null || finishing) return;
+            engine.hrNow = HeartRate.get(RunService.this).current();
             engine.tick(System.currentTimeMillis());
             ticks++;
             if (ticks % 5 == 0) updateNotification();
@@ -129,6 +136,8 @@ public class RunService extends Service implements LocationListener {
                 p.paceFast = o.optInt("pf", 0);
                 p.paceSlow = o.optInt("ps", 0);
                 p.say = o.optString("say", "");
+                p.hrLo = o.optInt("hl", 0);
+                p.hrHi = o.optInt("hh", 0);
                 phases.add(p);
             }
             engine = new RunEngine(this::say, phases);
@@ -143,9 +152,17 @@ public class RunService extends Service implements LocationListener {
                 engine.autoPause = v.optBoolean("auto", true);
                 engine.timeEveryS = v.optInt("every", 0) * 60;
             }
+            JSONArray hz = w.optJSONArray("hrZ");
+            if (hz != null && hz.length() == 4) { engine.hrZ = new int[4]; for (int i = 0; i < 4; i++) engine.hrZ[i] = hz.getInt(i); }
+            JSONArray gt = w.optJSONArray("ghostT"), gd = w.optJSONArray("ghostD");
+            if (gt != null && gd != null && gt.length() == gd.length() && gt.length() > 1) {
+                engine.ghostT = new double[gt.length()]; engine.ghostD = new double[gd.length()];
+                for (int i = 0; i < gt.length(); i++) { engine.ghostT[i] = gt.getDouble(i); engine.ghostD[i] = gd.getDouble(i); }
+            }
         } catch (JSONException e) {
             engine = new RunEngine(this::say, null);
         }
+        startSensors();
         instance = this;
         goForeground();
         startGps();
@@ -218,11 +235,37 @@ public class RunService extends Service implements LocationListener {
         }
     }
 
+    /** Barómetro (desnivel mucho más fiable que la altitud del GPS) y detector de pasos (cadencia). */
+    private void startSensors() {
+        sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sm == null) return;
+        Sensor baro = sm.getDefaultSensor(Sensor.TYPE_PRESSURE);
+        if (baro != null) { hasBaro = true; engine.altStep = 2; sm.registerListener(this, baro, SensorManager.SENSOR_DELAY_NORMAL); }
+        Sensor steps = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
+        if (steps != null) {
+            try { sm.registerListener(this, steps, SensorManager.SENSOR_DELAY_FASTEST); } catch (SecurityException ignored) {}
+        }
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent ev) {
+        if (engine == null || finishing) return;
+        int t = ev.sensor.getType();
+        if (t == Sensor.TYPE_PRESSURE) {
+            double a = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, ev.values[0]);
+            baroAlt = Double.isNaN(baroAlt) ? a : baroAlt + 0.15 * (a - baroAlt);
+        } else if (t == Sensor.TYPE_STEP_DETECTOR) {
+            engine.step(System.currentTimeMillis());
+        }
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
     @Override
     public void onLocationChanged(Location l) {
         if (engine == null || finishing) return;
         engine.location(l.getLatitude(), l.getLongitude(),
-                l.hasAltitude() ? l.getAltitude() : Double.NaN,
+                hasBaro && !Double.isNaN(baroAlt) ? baroAlt : (l.hasAltitude() ? l.getAltitude() : Double.NaN),
                 l.hasAccuracy() ? l.getAccuracy() : 50f,
                 l.hasSpeed() ? l.getSpeed() : -1f,
                 System.currentTimeMillis());
@@ -268,7 +311,9 @@ public class RunService extends Service implements LocationListener {
 
     // ---------- Estado y final ----------
 
-    public JSONObject state(boolean full) {
+    public JSONObject state(boolean full) { return state(full, -1); }
+
+    public JSONObject state(boolean full, int from) {
         JSONObject o = new JSONObject();
         try {
             RunEngine e = engine;
@@ -297,6 +342,27 @@ public class RunService extends Service implements LocationListener {
             o.put("acc", e.getGpsAcc());
             o.put("fixAge", e.getLastFixWall() > 0 ? now - e.getLastFixWall() : -1);
             o.put("climb", e.getClimb());
+            o.put("descent", e.getDescent());
+            o.put("baro", hasBaro);
+            o.put("hr", e.hrNow);
+            o.put("hrAvg", e.getHrAvg());
+            o.put("hrMax", e.getHrMax());
+            o.put("hrState", HeartRate.get(this).state);
+            o.put("cad", e.cadence());
+            o.put("cadAvg", e.getCadAvg());
+            o.put("steps", e.getSteps());
+            double gd = e.ghostDiff();
+            if (!Double.isNaN(gd)) o.put("ghost", Math.round(gd));
+            if (!Double.isNaN(e.getRawLat())) { o.put("lat", e.getRawLat()); o.put("lon", e.getRawLon()); }
+            JSONArray zn = new JSONArray(); for (long z : e.zoneMs) zn.put(z); o.put("zones", zn);
+            if (from >= 0) {
+                JSONArray pts = new JSONArray();
+                synchronized (e) {
+                    for (int i = from; i < e.track.size(); i++) { double[] q = e.track.get(i); pts.put(new JSONArray().put(q[0]).put(q[1]).put((int) q[4])); }
+                    o.put("ptsTotal", e.track.size());
+                }
+                o.put("pts", pts);
+            }
             o.put("meta", meta);
             JSONArray sp = new JSONArray();
             JSONArray lp = new JSONArray();
@@ -313,7 +379,7 @@ public class RunService extends Service implements LocationListener {
                     for (double[] q : e.track) {
                         JSONArray pt = new JSONArray();
                         pt.put(Math.round(q[0] * 1e6) / 1e6).put(Math.round(q[1] * 1e6) / 1e6).put((long) q[2])
-                          .put(Double.isNaN(q[3]) ? 0 : Math.round(q[3])).put((int) q[4]);
+                          .put(Double.isNaN(q[3]) ? 0 : Math.round(q[3] * 10) / 10.0).put((int) q[4]).put((int) q[5]).put((int) q[6]);
                         tr.put(pt);
                     }
                     JSONArray rs = new JSONArray();
@@ -323,6 +389,9 @@ public class RunService extends Service implements LocationListener {
                         rs.put(x);
                     }
                     o.put("results", rs);
+                    JSONArray hs = new JSONArray();
+                    for (long[] x : e.hrSamples) hs.put(new JSONArray().put(x[0]).put(x[1]));
+                    o.put("hrSamples", hs);
                 }
                 o.put("track", tr);
             }
@@ -353,6 +422,7 @@ public class RunService extends Service implements LocationListener {
         finishing = true;
         main.removeCallbacks(tick);
         if (lm != null) lm.removeUpdates(this);
+        if (sm != null) sm.unregisterListener(this);
         if (!discard) {
             try (FileOutputStream f = new FileOutputStream(new File(getFilesDir(), SAVE_FILE))) {
                 f.write(res.toString().getBytes(StandardCharsets.UTF_8));
@@ -370,6 +440,7 @@ public class RunService extends Service implements LocationListener {
     public void onDestroy() {
         main.removeCallbacksAndMessages(null);
         if (lm != null) lm.removeUpdates(this);
+        if (sm != null) sm.unregisterListener(this);
         if (wake != null && wake.isHeld()) wake.release();
         if (tts != null) { tts.stop(); tts.shutdown(); }
         releaseFocus();
