@@ -41,9 +41,9 @@ document.addEventListener('input', e => { const t = e.target; if (t.dataset && t
 
 /* ====== Ajustes y datos guardados ====== */
 const KEY = 'tempo.v1';
-const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0, hr:{max:0, rest:0, address:'', name:''}, sos:{name:'', phone:'', direct:false}, health:{auto:false}};
+const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0, hr:{max:0, rest:0, address:'', name:''}, sos:{name:'', phone:'', direct:false}, health:{auto:false}, asc:null, strava:{id:'', secret:'', access:'', refresh:'', exp:0, athlete:'', auto:false}};
 let S;
-try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); S.hr = Object.assign({}, DEF.hr, S.hr); S.sos = Object.assign({}, DEF.sos, S.sos); S.health = Object.assign({}, DEF.health, S.health); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); S.hr = Object.assign({}, DEF.hr, S.hr); S.sos = Object.assign({}, DEF.sos, S.sos); S.health = Object.assign({}, DEF.health, S.health); S.strava = Object.assign({}, DEF.strava, S.strava); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
 
 /* Ritmo de 5K en s/km: de tu marca de 5K o, si no, de la de 10K (fórmula de Riegel) */
@@ -135,6 +135,7 @@ function demoTempo(){
     async hrScan(){}, async hrConnect(){}, async hrStop(){}, async hrState(){ return {state:'apagado', bpm:0}; },
     async media(){}, async sos(){ return {sent:false}; }, async call(){},
     async healthStatus(){ return {status:'no', granted:false}; }, async healthAsk(){ return {granted:false}; }, async healthWrite(){},
+    async openUrl({url}){ window.open(url, '_blank'); }, async httpForm(){ return {status:0, body:'{}'}; }, async httpGet(){ return {status:0, body:'{}'}; }, async stravaUpload(){ return {status:0, body:'{}'}; },
     addListener(){ return {remove(){}}; }
   };
 }
@@ -153,6 +154,7 @@ function sayFor(p){
     case 'rest': return (p.walk ? 'Camina ' : 'Recupera trotando ')+amt+'.';
     case 'work': return p.label+'. '+amt+(zfull ? (z ? ' a ' : ' ')+zfull : '')+'.';
     default:
+      if (amt && p.hl) return 'Corre '+amt+' en zona 2, con el pulso entre '+p.hl+' y '+p.hh+'.';
       if (!amt && p.hl) return p.label+', pulso entre '+p.hl+' y '+p.hh+'.';
       if (!amt) return p.label+(zfull ? ', '+zfull : '')+'.';
       if (p.label === 'Corre' || (z && p.label === z.name)) return 'Corre '+amt+(zfull ? ', '+zfull : '')+'.';
@@ -164,6 +166,7 @@ function compile(sess){
   return (sess.phases || []).map(p => {
     const zp = p.pf ? [p.pf, p.ps || p.pf] : zonePaces(p.z, P);
     const o = {label:p.label, kind:p.kind, t:p.t || 0, d:p.d || 0, pf:zp ? zp[0] : 0, ps:zp ? zp[1] : 0, z:p.z || null, walk:!!p.walk, test:p.test || 0, hl:p.hl || 0, hh:p.hh || 0};
+    if (p.hrz){ const hz = hrZones(); if (hz){ o.hl = hz[p.hrz-1][0]; o.hh = hz[p.hrz-1][1]; o.pf = 0; o.ps = 0; } }
     o.say = sayFor(o);
     return o;
   });
@@ -208,6 +211,7 @@ function closeSheet(){ $('#modal').innerHTML = ''; }
 function go(tab){ TAB = tab; render(); $('#main').scrollTop = 0; }
 function render(){
   document.querySelectorAll('.tab').forEach(b => { if (b.dataset.tab === TAB) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  if (TAB === 'hoy' && S.asc) ascCheck();
   $('#main').innerHTML = VIEWS[TAB]();
   if (TAB === 'historial' && HTAB === 'prog') setTimeout(drawProgress, 0);
   if (TAB === 'ajustes' && NATIVE && $('#hcstate')) T.healthStatus().then(x => { const el = $('#hcstate'); if (el) el.textContent = x.status === 'no' ? 'Este móvil no admite Health Connect.' : x.status === 'instalar' ? 'Falta instalar o actualizar Health Connect.' : x.granted ? 'Conectado ✓' : 'Sin permiso todavía.'; }).catch(() => {});
@@ -237,8 +241,9 @@ const VIEWS = {
       } else h += '<h2>¡Plan terminado!</h2><p class="sub">Has hecho las '+dn.t+' sesiones. Elige otro plan cuando quieras.</p><button class="btn" data-act="tab:planes">Ver planes</button>';
       h += '</div>';
     } else {
-      h += '<div class="card accent"><h3>Elige un plan</h3><p>De cero a 5K, volver a correr, mejorar o bajar marca en 5K y 10K, media maratón o mantenimiento. Te dice cada día qué toca.</p><button class="btn primary" data-act="tab:planes">Ver planes</button></div>';
+      if (!S.asc) h += '<div class="card accent"><h3>Elige un plan</h3><p>De cero a 5K, volver a correr, mejorar o bajar marca en 5K y 10K, media maratón o mantenimiento. Te dice cada día qué toca. O prueba Ascenso: programas que suben de nivel contigo.</p><button class="btn primary" data-act="tab:planes">Ver planes</button></div>';
     }
+    h += ascCard();
     h += '<div class="btns"><button class="btn big" data-act="free">Carrera libre</button><button class="btn big" data-act="tab:entrenos">Entreno suelto</button></div>';
     const ws = weekStart(Date.now()), week = RUNS.filter(r => r.start >= ws);
     const km = week.reduce((a, r) => a+r.dist, 0), ms = week.reduce((a, r) => a+r.moving, 0);
@@ -259,7 +264,10 @@ const VIEWS = {
   },
   planes(){
     const c = curPlan();
-    let h = '<div class="top"><span class="kick">Planes</span><h1>Elige tu objetivo</h1><p class="sub">Cada plan te dice qué toca cada día y la voz te guía durante el entreno.</p></div><div class="list">';
+    let h = '<div class="top"><span class="kick">Planes</span><h1>Elige tu objetivo</h1><p class="sub">Cada plan te dice qué toca cada día y la voz te guía durante el entreno.</p></div>';
+    h += '<div class="card accent"><h3>Ascenso</h3><p class="small">Programas sin fecha de fin que evolucionan contigo: cada semana suben, mantienen o bajan de nivel según cómo te ha ido. Puedes llevar uno a la vez, además de un plan.</p></div><div class="list">';
+    D.ASCENSO.forEach(a => { const on = S.asc && S.asc.id === a.id; h += '<button class="item'+(on ? ' on' : '')+'" data-act="asc:'+a.id+'"><div class="grow"><div class="t">'+esc(a.name)+'</div><div class="d">'+esc(a.sub)+' · '+a.days+' días/sem.</div></div>'+(on ? '<span class="badge">Nivel '+S.asc.level+'</span>' : '<span class="badge grey">Ascenso</span>')+'</button>'; });
+    h += '</div><h3>Planes con fecha</h3><div class="list">';
     D.PLANES.forEach(p => {
       const on = c && c.p.id === p.id;
       h += '<button class="item'+(on ? ' on' : '')+'" data-act="plan:'+p.id+'"><div class="grow"><div class="t">'+esc(p.name)+'</div><div class="d">'+esc(p.sub)+' · '+(p.repeat ? 'ciclo de '+p.weeks.length+' semanas' : p.weeks.length+' semanas')+' · '+p.days+' días/sem.</div></div>'+(on ? '<span class="badge">Activo</span>' : '<span class="badge grey">'+esc(p.level)+'</span>')+'</button>';
@@ -318,7 +326,7 @@ const VIEWS = {
       +'<button class="btn" data-act="testvoice">Probar la voz</button></div>';
     h += '<div class="card"><h3>Durante la carrera</h3>'+sw('auto', 'Pausa automática', 'Se para sola en semáforos y paradas (no en las recuperaciones)')+'<label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
     if (NATIVE) h += '<button class="btn" data-act="battery">Que Android no corte la carrera</button><p class="small muted">Algunos móviles cierran apps en segundo plano para ahorrar batería. Permite que Tempo funcione sin restricciones.</p>';
-    h += '</div>'+hrCard()+shoesCard()+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
+    h += '</div>'+hrCard()+shoesCard()+(NATIVE ? stravaCard() : '')+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
     h += '<p class="small muted" style="text-align:center">Tempo · mapas © OpenStreetMap y CARTO</p>';
     return h;
   }
@@ -418,6 +426,120 @@ function fitEncode(run){
 }
 function b64(bytes){ let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i+8192)); return btoa(s); }
 function healthJson(r){ return JSON.stringify({id:r.id, start:r.start, elapsed:r.elapsed, moving:r.moving, dist:r.dist, climb:r.dem ? r.dem.gain : r.climb, name:r.name, hr:r.hrSamples || []}); }
+
+/* ====== Ascenso: programas que evolucionan ====== */
+const ascById = id => D.ASCENSO.find(a => a.id === id);
+function ascWeek(){
+  const st = S.asc; if (!st) return null;
+  const a = ascById(st.id); if (!a) return null;
+  let list = a.gen(st.level, st.week);
+  if (st.week % 4 === 0) list = list.map(x => D.deload(x));
+  return {a, st, list};
+}
+/* Al cerrar la semana: sube, mantiene o baja el nivel según lo que hiciste */
+function ascEvaluate(force){
+  const w = ascWeek(); if (!w) return null;
+  const {a, st, list} = w, done = Object.keys(st.done).length, age = Date.now()-st.since;
+  if (!force && done < list.length && age < 7*864e5) return null;
+  const runs = Object.values(st.done).map(id => RUNS.find(r => r.id === id)).filter(Boolean);
+  const comp = done/list.length, rp = runs.length ? runs.reduce((x, r) => x+rpeOf(r), 0)/runs.length : 0;
+  const pain = runs.some(r => r.pain && r.pain.length);
+  let hit = 0, tot = 0;
+  runs.forEach(r => (r.results || []).forEach((x, i) => { const ph = (r.phases || [])[i]; if (ph && ph.kind === 'work' && ph.pf && x.dist > 50){ tot++; if (x.ms/x.dist <= ph.ps+(S.voice.tol || 5)) hit++; } }));
+  const hitR = tot ? hit/tot : 1;
+  let ch = 0, why;
+  if (comp < 0.5){ ch = -1; why = 'hiciste '+done+' de '+list.length+' sesiones'; }
+  else if (pain){ ch = st.level > 1 ? -1 : 0; why = 'anotaste molestias'; }
+  else if (rp >= 8.5){ ch = -1; why = 'las sesiones te costaron mucho (esfuerzo '+rp.toFixed(1).replace('.', ',')+')'; }
+  else if (st.week % 4 === 0){ ch = 0; why = 'era semana de descarga'; }
+  else if (comp >= 0.66 && rp <= 7.2 && hitR >= 0.7){ ch = 1; why = 'completaste la semana con esfuerzo '+(rp ? rp.toFixed(1).replace('.', ',') : 'cómodo')+(tot ? ' y cumpliste el '+Math.round(hitR*100)+' % de los ritmos' : ''); }
+  else { why = rp > 7.2 ? 'te costó bastante: repetimos nivel para asentarlo' : hitR < 0.7 ? 'cumpliste solo el '+Math.round(hitR*100)+' % de los ritmos' : 'faltó alguna sesión'; }
+  const from = st.level;
+  st.level = Math.max(1, Math.min(12, st.level+ch));
+  st.hist = (st.hist || []).concat([{week:st.week, from, to:st.level, why}]).slice(-30);
+  st.week++; st.done = {}; st.since = Date.now();
+  save();
+  return {from, to:st.level, why, ch, name:a.name};
+}
+function ascCard(){
+  const w = ascWeek(); if (!w) return '';
+  const {a, st, list} = w, i = list.findIndex((x, k) => !st.done[k]);
+  let h = '<div class="card hero"><div class="row"><span class="kick grow">Ascenso · '+esc(a.name)+'</span><button class="btn ghost sm" data-act="asc:'+a.id+'">Ver</button></div>';
+  h += '<p class="muted small">Nivel '+st.level+' de 12 · semana '+st.week+(st.week % 4 === 0 ? ' (descarga)' : '')+' · '+Object.keys(st.done).length+' de '+list.length+' hechas</p>';
+  if (i >= 0){ const x = list[i], e = estimate(x); h += '<h2>'+esc(x.name)+'</h2><p class="sub">'+esc(x.desc)+'</p><p class="small muted">≈ '+Math.round(e.sec/60)+' min</p><button class="btn primary big" data-act="ascgo:'+i+'">Empezar</button>'; }
+  else h += '<p class="sub">Semana completada. Mañana empieza la siguiente con tu nuevo nivel.</p><button class="btn" data-act="ascnext">Pasar ya a la siguiente semana</button>';
+  return h+'</div>';
+}
+function openAsc(id){
+  const a = ascById(id), on = S.asc && S.asc.id === id;
+  let h = '<div class="row"><span class="kick grow">Ascenso · '+a.days+' días por semana</span><button class="btn ghost sm" data-act="close">Cerrar</button></div><h2>'+esc(a.name)+'</h2><p class="sub">'+esc(a.desc)+'</p>';
+  h += '<p class="small muted">Cada semana Tempo mira si completaste las sesiones, el esfuerzo que anotaste al terminar, si cumpliste los ritmos y si hubo molestias. Con eso sube, mantiene o baja tu nivel (1-12). Cada 4.ª semana es de descarga.</p>';
+  if (!on){
+    h += '<div class="field"><span class="label">Nivel inicial</span><div class="seg">'+[[1, 'Empiezo'], [4, 'Algo de base'], [7, 'Buena base']].map(x => '<button data-act="ascon:'+id+':'+x[0]+'">'+x[1]+'</button>').join('')+'</div></div>';
+    const prev = a.gen(4, 1); h += '<h3>Así es una semana (nivel 4)</h3><div class="list">'+prev.map(x => sessItem(x, '', 'noop')).join('')+'</div>';
+  } else {
+    const w = ascWeek();
+    h += '<h3>Semana '+S.asc.week+' · nivel '+S.asc.level+'</h3><div class="list">'+w.list.map((x, k) => sessItem(x, '<span class="tick'+(S.asc.done[k] ? ' on' : '')+'">'+(S.asc.done[k] ? '✓' : k+1)+'</span>', 'ascgo:'+k)).join('')+'</div>';
+    if ((S.asc.hist || []).length) h += '<h3>Tu evolución</h3>'+S.asc.hist.slice().reverse().slice(0, 8).map(x => '<p class="small">Semana '+x.week+': nivel '+x.from+(x.to > x.from ? ' → <b style="color:var(--accent)">'+x.to+'</b>' : x.to < x.from ? ' → <b style="color:var(--fast)">'+x.to+'</b>' : ' (se mantiene)')+' · '+esc(x.why)+'</p>').join('');
+    h += '<button class="btn danger" data-act="ascoff">Dejar Ascenso</button>';
+  }
+  sheet(h);
+}
+let ASC_MSG = null;
+function ascCheck(){
+  const res = ascEvaluate(false) || ASC_MSG; if (!res) return;
+  if ($('#modal').innerHTML || !$('#run').hidden){ ASC_MSG = res; return; }
+  ASC_MSG = null;
+  const t = res.ch > 0 ? '¡Subes al nivel '+res.to+'!' : res.ch < 0 ? 'Bajas al nivel '+res.to : 'Te mantienes en el nivel '+res.to;
+  sheet('<span class="kick">Ascenso · '+esc(res.name)+'</span><h2>'+t+'</h2><p class="sub">Porque '+esc(res.why)+'.</p><p class="small muted">La nueva semana ya está lista en Hoy.</p><button class="btn primary" data-act="close">Vamos</button>');
+}
+
+/* ====== Strava ====== */
+const STRAVA_REDIRECT = 'tempostrava://localhost/strava';
+async function stravaToken(){
+  const st = S.strava; if (!st.refresh) throw new Error('Strava no está conectado');
+  if (st.access && st.exp*1000 > Date.now()+120000) return st.access;
+  const r = await T.httpForm({url:'https://www.strava.com/oauth/token', fields:{client_id:st.id, client_secret:st.secret, grant_type:'refresh_token', refresh_token:st.refresh}});
+  const j = JSON.parse(r.body || '{}'); if (!j.access_token) throw new Error('Strava: '+(j.message || r.status));
+  st.access = j.access_token; st.refresh = j.refresh_token || st.refresh; st.exp = j.expires_at; save();
+  return st.access;
+}
+async function stravaUpload(run){
+  const tok = await stravaToken();
+  const r = await T.stravaUpload({token:tok, b64:b64(fitEncode(run)), name:run.name, external:'tempo-'+run.id});
+  const j = JSON.parse(r.body || '{}');
+  if (r.status >= 400 || j.error){ if (/duplicate/i.test(j.error || '')) return 'dup'; throw new Error(j.error || j.message || 'error '+r.status); }
+  for (let i = 0; i < 8 && j.id; i++){
+    await new Promise(ok => setTimeout(ok, 2500));
+    const q = await T.httpGet({url:'https://www.strava.com/api/v3/uploads/'+j.id, token:tok}), k = JSON.parse(q.body || '{}');
+    if (k.activity_id){ run.strava = k.activity_id; await DB.put(run); return k.activity_id; }
+    if (k.error){ if (/duplicate/i.test(k.error)) return 'dup'; throw new Error(k.error); }
+  }
+  return 'pending';
+}
+function stravaCard(){
+  const st = S.strava;
+  let h = '<div class="card"><h3>Strava</h3>';
+  if (st.refresh){
+    h += '<p class="small">Conectado'+(st.athlete ? ' como <b>'+esc(st.athlete)+'</b>' : '')+' ✓</p><label class="switch"><input type="checkbox" id="stauto"'+(st.auto ? ' checked' : '')+'><span>Subir cada carrera al terminar</span></label><button class="btn ghost" data-act="stoff">Desconectar</button>';
+  } else {
+    h += '<p class="small muted">Para subir carreras directamente, Strava pide que cada persona cree su propia «app» (gratis, 2 minutos):</p><ol class="small" style="margin:0;padding-left:20px"><li>Entra en strava.com/settings/api desde el navegador.</li><li>Nombre: Tempo. Categoría: Training. Sitio web: cualquiera (por ejemplo https://github.com/Guillermoaf1997/Tempo).</li><li>En «Authorization Callback Domain» escribe <b>localhost</b>.</li><li>Copia aquí el Client ID y el Client Secret.</li></ol>'
+      +'<button class="btn sm ghost" data-act="stweb">Abrir la página de Strava</button>'
+      +'<input class="input num" id="stid" inputmode="numeric" placeholder="Client ID" value="'+esc(st.id)+'"><input class="input" id="stsecret" placeholder="Client Secret" value="'+esc(st.secret)+'" autocomplete="off"><button class="btn primary" data-act="stconnect">Conectar con Strava</button><p class="small muted">Los datos se guardan solo en tu móvil.</p>';
+  }
+  return h+'</div>';
+}
+async function stravaCallback(url){
+  const m = /[?&]code=([^&]+)/.exec(url), err = /[?&]error=([^&]+)/.exec(url);
+  if (err || !m){ toast('Strava: acceso cancelado'); return; }
+  try {
+    const r = await T.httpForm({url:'https://www.strava.com/oauth/token', fields:{client_id:S.strava.id, client_secret:S.strava.secret, code:decodeURIComponent(m[1]), grant_type:'authorization_code'}});
+    const j = JSON.parse(r.body || '{}'); if (!j.refresh_token) throw new Error(j.message || 'sin token');
+    if (!/activity:write/.test(url)) toast('Ojo: no diste permiso para subir actividades');
+    Object.assign(S.strava, {access:j.access_token, refresh:j.refresh_token, exp:j.expires_at, athlete:j.athlete ? ((j.athlete.firstname || '')+' '+(j.athlete.lastname || '')).trim() : ''}); save();
+    toast('Strava conectado'); go('ajustes');
+  } catch(e){ toast('Strava: '+(e.message || e)); }
+}
 
 /* ====== Progreso, carga, plan adaptable, zapatillas ====== */
 let HTAB = 'runs', CHART = 'w', HRFOUND = [], HRL = false;
@@ -553,12 +675,12 @@ let PENDING = null;   // sesión elegida
 function openSess(sess, ref){
   PENDING = {sess, ref};
   const ph = compile(sess), e = estimate(sess);
-  const c = curPlan(), planOn = ref && c && c.p.id === ref.plan, done = planOn && c.st.done[ref.w+'-'+ref.s];
-  let h = '<div class="row"><span class="kick grow">'+(ref ? esc(planById(ref.plan).name)+' · semana '+(ref.w+1) : 'Entreno')+'</span><button class="btn ghost sm" data-act="close">Cerrar</button></div><h2>'+esc(sess.name)+'</h2><p class="sub">'+esc(sess.desc)+'</p><p class="small muted">≈ '+Math.round(e.sec/60)+' min · '+fmtKm(e.m, 1)+' km</p>';
+  const c = curPlan(), planOn = ref && ref.plan && c && c.p.id === ref.plan, done = planOn && c.st.done[ref.w+'-'+ref.s];
+  let h = '<div class="row"><span class="kick grow">'+(ref && ref.asc ? 'Ascenso · nivel '+S.asc.level : ref ? esc(planById(ref.plan).name)+' · semana '+(ref.w+1) : 'Entreno')+'</span><button class="btn ghost sm" data-act="close">Cerrar</button></div><h2>'+esc(sess.name)+'</h2><p class="sub">'+esc(sess.desc)+'</p><p class="small muted">≈ '+Math.round(e.sec/60)+' min · '+fmtKm(e.m, 1)+' km</p>';
   h += '<ul class="blocks">'+ph.map(p => { const l = phaseLine(p); return '<li class="'+l.cls+'"><b class="num">'+l.amt+'</b><span>'+l.txt+'</span></li>'; }).join('')+'</ul>';
   if (!pace5k() && ph.some(p => p.z)) h += '<p class="small muted">Sin tu marca de 5K la voz no puede marcarte los ritmos. Ponla en Ajustes.</p>';
   h += '<button class="btn primary big" data-act="start">Empezar</button>';
-  if (ref && !planOn) h += '<p class="small muted">Este plan no está activo: la sesión no se marcará como hecha.</p>';
+  if (ref && ref.plan && !planOn) h += '<p class="small muted">Este plan no está activo: la sesión no se marcará como hecha.</p>';
   if (planOn) h += '<button class="btn" data-act="toggledone">'+(done ? 'Desmarcar como hecha' : 'Marcar como hecha sin correr')+'</button>';
   if (ref == null && sess.custom != null) h += '<button class="btn danger" data-act="delcustom:'+sess.custom+'">Borrar este entreno</button>';
   sheet(h);
@@ -771,7 +893,8 @@ async function saveNewRun(run){
   run.best = bestEfforts(run);
   run.newRecords = DIST_REC.filter(d => run.best[d.m] && (!recBefore[d.m] || run.best[d.m] < recBefore[d.m].ms) && RUNS.length).map(d => d.name);
   await DB.put(run);
-  if (run.ref) markPlan(run.ref, run.id);
+  if (run.ref && run.ref.asc && S.asc && S.asc.id === run.ref.asc && S.asc.week === run.ref.wk){ S.asc.done[run.ref.k] = run.id; save(); }
+  else if (run.ref && run.ref.plan) markPlan(run.ref, run.id);
   await loadRuns();
   const got = badges(RUNS, S).filter(b => !badBefore.includes(b)).map(b => BADGES.find(x => x.id === b).name);
   const msgs = [];
@@ -779,6 +902,7 @@ async function saveNewRun(run){
   if (got.length && RUNS.length > 1) msgs.push('Logro: '+got.join(', '));
   if (msgs.length) toast(msgs.join(' · '));
   render();
+  if (S.strava.auto && S.strava.refresh && NATIVE) stravaUpload(run).then(x => { if (x !== 'pending') toast(x === 'dup' ? 'Ya estaba en Strava' : 'Subida a Strava'); }).catch(e => toast('Strava: '+(e.message || e)));
   if (S.health.auto && NATIVE) T.healthWrite({run:healthJson(run)}).then(() => { run.health = true; DB.put(run); }).catch(() => {});
   return run;
 }
@@ -832,7 +956,7 @@ function openDetail(id){
     const eq = eqPace(r, paceOf(r.moving, r.dist), 0, r.dist);
     h += '<div class="card"><h3>Ritmo equivalente</h3><p class="small">Tu '+fmtPace(paceOf(r.moving, r.dist))+' /km equivale a <b>'+fmtPace(eq)+' /km</b> en llano'+(r.weather ? ' y a 15 °C' : '')+'.</p><p class="small muted">'+(r.weather ? 'Hacía '+Math.round(r.weather.t)+' °C (punto de rocío '+Math.round(r.weather.td)+' °C)'+(heatPct(r.weather.t, r.weather.td) > 0 ? ': el calor te frenó un '+(heatPct(r.weather.t, r.weather.td)*100).toFixed(1).replace('.', ',')+' %.' : ': sin efecto del calor.')+' ' : '')+(r.dem ? 'El desnivel se ajusta tramo a tramo (modelo de Minetti).' : '')+'</p></div>';
   }
-  h += '<div class="row wrap">'+(NATIVE ? '<button class="btn sm" data-act="health">'+(r.health ? 'Enviado a Health Connect ✓' : 'Enviar a Health Connect')+'</button>' : '')+'</div>';
+  h += '<div class="row wrap">'+(NATIVE ? '<button class="btn sm" data-act="health">'+(r.health ? 'Enviado a Health Connect ✓' : 'Enviar a Health Connect')+'</button>' : '')+(NATIVE && S.strava.refresh ? '<button class="btn sm" data-act="stup">'+(r.strava ? 'En Strava ✓' : 'Subir a Strava')+'</button>' : '')+'</div>';
   if (r.newRecords && r.newRecords.length) h += '<div class="card accent"><h3>Récord personal</h3><p>'+esc(r.newRecords.join(', '))+'</p></div>';
   const shoe = S.shoes.find(x => x.id === r.shoe);
   h += '<div class="card"><div class="row"><div class="grow"><b>Sensaciones</b><br><span class="small muted">'+(r.rpe ? 'Esfuerzo '+r.rpe+' de 10 · '+RPE_TXT[r.rpe] : 'Sin anotar')+(r.pain && r.pain.length ? ' · molestias: '+esc(r.pain.join(', ').toLowerCase()) : '')+'</span>'+(r.painNote ? '<br><span class="small muted">'+esc(r.painNote)+'</span>' : '')+'</div><button class="btn sm" data-act="rpeedit">'+(r.rpe ? 'Cambiar' : 'Anotar')+'</button></div>'
@@ -996,6 +1120,21 @@ async function act(a, el){
     case 'bsave': { const s = readBuilder(); S.custom.push({name:s.name, desc:s.desc, phases:s.phases}); save(); closeSheet(); render(); toast('Entreno guardado'); break; }
     case 'bgo': startSession(readBuilder(), null); break;
     case 'go': nsafe(T.go()); setTimeout(poll, 150); break;
+    case 'noop': break;
+    case 'asc': openAsc(v[0]); break;
+    case 'ascon': S.asc = {id:v[0], level:+v[1], week:1, done:{}, since:Date.now(), hist:[]}; save(); closeSheet(); go('hoy'); toast('Ascenso activado: nivel '+v[1]); break;
+    case 'ascoff': if (!confirm2('¿Dejar Ascenso? Se pierde tu nivel.')) return; S.asc = null; save(); closeSheet(); render(); break;
+    case 'ascgo': { const w = ascWeek(); if (!w) break; const k = +v[0]; openSess(w.list[k], {asc:S.asc.id, wk:S.asc.week, k}); break; }
+    case 'ascnext': { const res = ascEvaluate(true); render(); if (res) sheet('<span class="kick">Ascenso</span><h2>'+(res.ch > 0 ? '¡Subes al nivel '+res.to+'!' : res.ch < 0 ? 'Bajas al nivel '+res.to : 'Te mantienes en el nivel '+res.to)+'</h2><p class="sub">Porque '+esc(res.why)+'.</p><button class="btn primary" data-act="close">Vamos</button>'); break; }
+    case 'stweb': nsafe(T.openUrl({url:'https://www.strava.com/settings/api'})); break;
+    case 'stconnect': {
+      S.strava.id = $('#stid').value.trim(); S.strava.secret = $('#stsecret').value.trim(); save();
+      if (!/^\d+$/.test(S.strava.id) || S.strava.secret.length < 20){ toast('Revisa el Client ID y el Client Secret'); return; }
+      nsafe(T.openUrl({url:'https://www.strava.com/oauth/mobile/authorize?client_id='+S.strava.id+'&redirect_uri='+encodeURIComponent(STRAVA_REDIRECT)+'&response_type=code&approval_prompt=auto&scope=activity:write,read'}));
+      break;
+    }
+    case 'stoff': Object.assign(S.strava, {access:'', refresh:'', exp:0, athlete:'', auto:false}); save(); render(); break;
+    case 'stup': if (DETAIL){ toast('Subiendo a Strava…'); try { const x = await stravaUpload(DETAIL); toast(x === 'dup' ? 'Ya estaba en Strava' : x === 'pending' ? 'Strava la está procesando' : 'Subida a Strava'); openDetail(DETAIL.id); } catch(e){ toast('Strava: '+(e.message || e)); } } break;
     case 'lap': nsafe(T.lap()); setTimeout(poll, 150); break;
     case 'livemap': LIVE.on = !LIVE.on; LIVE.follow = true; if (RS) drawRun(RS); if (LIVE.map) setTimeout(() => LIVE.map.invalidateSize(), 50); break;
     case 'media': nsafe(T.media({key:v[0]})); break;
@@ -1037,6 +1176,7 @@ async function act(a, el){
     case 'pain': { RPE.note = $('#painnote') ? $('#painnote').value : RPE.note; const z = v[0], i = RPE.pain.indexOf(z); if (i >= 0) RPE.pain.splice(i, 1); else RPE.pain.push(z); drawRpe(); break; }
     case 'rpeskip': closeSheet(); break;
     case 'rpesave': {
+      setTimeout(() => { if (TAB === 'hoy' && S.asc && !$('#modal').innerHTML) ascCheck(); }, 400);
       const run = RUNS.find(x => x.id === RPE.id); if (!run) { closeSheet(); break; }
       run.rpe = RPE.rpe || 0; run.pain = RPE.pain; run.painNote = $('#painnote') ? $('#painnote').value.trim() : '';
       await DB.put(run); closeSheet(); await loadRuns(); render(); if (DETAIL) openDetail(run.id);
@@ -1093,6 +1233,7 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.voice){ S.voice[t.dataset.voice] = t.checked; save(); }
   if (t.id === 'awake'){ S.awake = t.checked; save(); }
+  if (t.id === 'stauto'){ S.strava.auto = t.checked; save(); }
   if (t.id === 'hcauto'){ S.health.auto = t.checked; save(); if (t.checked) T.healthStatus().then(x => { if (!x.granted) act('hcask'); }).catch(() => {}); }
   if (t.id === 'importf' && t.files[0]){
     try {
@@ -1127,4 +1268,5 @@ if (APP) APP.addListener('backButton', () => {
     if (s && s.saved){ const r = await T.recover(); if (r && r.start && r.dist > 30){ RECOVERED = r; render(); } else nsafe(T.clearSaved()); }
   } catch(e){}
 })();
+if (APP) APP.addListener('appUrlOpen', d => { if (d && d.url && d.url.indexOf('tempostrava://') === 0) stravaCallback(d.url); });
 if (APP) APP.addListener('resume', () => { T.state().then(s => { if (s && s.running && $('#run').hidden) openRun(); }).catch(() => {}); });

@@ -21,6 +21,13 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.util.ArrayList;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.Iterator;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -349,6 +356,84 @@ public class TempoPlugin extends Plugin {
     public void healthWrite(PluginCall call) {
         String json = call.getString("run", "{}");
         Salud.guardar(getContext(), json, (ok, msg) -> { if (ok) call.resolve(); else call.reject(msg == null ? "Error" : msg); });
+    }
+
+    /* ====== Internet desde Android (sin las limitaciones del navegador): Strava ====== */
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(call.getString("url", "")));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(i);
+        call.resolve();
+    }
+
+    private static String readAll(HttpURLConnection c) throws Exception {
+        InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
+        if (in == null) return "";
+        ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] buf = new byte[8192]; int n;
+        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+        in.close();
+        return b.toString("UTF-8");
+    }
+
+    private void answer(PluginCall call, HttpURLConnection c) throws Exception {
+        JSObject o = new JSObject();
+        o.put("status", c.getResponseCode());
+        o.put("body", readAll(c));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void httpForm(PluginCall call) {
+        new Thread(() -> {
+            try {
+                JSObject f = call.getObject("fields", new JSObject());
+                StringBuilder body = new StringBuilder();
+                Iterator<String> it = f.keys();
+                while (it.hasNext()) { String k = it.next(); if (body.length() > 0) body.append('&'); body.append(URLEncoder.encode(k, "UTF-8")).append('=').append(URLEncoder.encode(f.getString(k), "UTF-8")); }
+                HttpURLConnection c = (HttpURLConnection) new URL(call.getString("url")).openConnection();
+                c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(15000); c.setReadTimeout(30000);
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+                answer(call, c);
+            } catch (Exception e) { call.reject("Sin conexión: " + e.getMessage()); }
+        }).start();
+    }
+
+    @PluginMethod
+    public void httpGet(PluginCall call) {
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(call.getString("url")).openConnection();
+                c.setConnectTimeout(15000); c.setReadTimeout(30000);
+                String t = call.getString("token", null);
+                if (t != null) c.setRequestProperty("Authorization", "Bearer " + t);
+                answer(call, c);
+            } catch (Exception e) { call.reject("Sin conexión: " + e.getMessage()); }
+        }).start();
+    }
+
+    /** Sube un archivo FIT a Strava (multipart). */
+    @PluginMethod
+    public void stravaUpload(PluginCall call) {
+        new Thread(() -> {
+            try {
+                byte[] file = Base64.decode(call.getString("b64", ""), Base64.DEFAULT);
+                String bd = "----tempo" + System.currentTimeMillis();
+                HttpURLConnection c = (HttpURLConnection) new URL("https://www.strava.com/api/v3/uploads").openConnection();
+                c.setRequestMethod("POST"); c.setDoOutput(true); c.setConnectTimeout(15000); c.setReadTimeout(60000);
+                c.setRequestProperty("Authorization", "Bearer " + call.getString("token", ""));
+                c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + bd);
+                try (OutputStream o = c.getOutputStream()) {
+                    String[][] fields = { {"data_type", "fit"}, {"name", call.getString("name", "Carrera")}, {"external_id", call.getString("external", "tempo")} };
+                    for (String[] fl : fields) o.write(("--" + bd + "\r\nContent-Disposition: form-data; name=\"" + fl[0] + "\"\r\n\r\n" + fl[1] + "\r\n").getBytes(StandardCharsets.UTF_8));
+                    o.write(("--" + bd + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"tempo.fit\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    o.write(file);
+                    o.write(("\r\n--" + bd + "--\r\n").getBytes(StandardCharsets.UTF_8));
+                }
+                answer(call, c);
+            } catch (Exception e) { call.reject("Sin conexión: " + e.getMessage()); }
+        }).start();
     }
 
     @Override

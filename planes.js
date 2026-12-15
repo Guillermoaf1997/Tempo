@@ -259,5 +259,67 @@ var ENTRENOS = [
 ENTRENOS[9].desc = '10\' calentamiento · 8 × 30" cuesta arriba fuerte (bajas andando 1\'30") · 5\' vuelta a la calma';
 ENTRENOS[9].phases.forEach(function(p){ if(p.kind==='work') p.label=p.label.replace('Serie','Cuesta'); if(p.kind==='rest') p.label='Baja andando'; });
 
-window.TEMPO_DATA = {ZONAS:ZONAS, PLANES:PLANES, ENTRENOS:ENTRENOS, P:P, S:S, fm:fm, fs:fs, fd:fd};
+/* ---------- Ascenso: programas que evolucionan contigo ----------
+   Cada semana se genera según tu nivel (1-12). Al cerrar la semana, Tempo mira si completaste las sesiones,
+   el esfuerzo que anotaste, si cumpliste los ritmos y si hubo molestias, y sube, mantiene o baja el nivel.
+   Cada 4.ª semana es de descarga (menos volumen). */
+function lim(x, a, b){ return Math.max(a, Math.min(b, x)); }
+function deload(sess){ // 70 % del volumen
+  sess.phases = sess.phases.filter(function(p, i, arr){
+    if (p.kind !== 'work' && p.kind !== 'rest') return true;
+    var works = arr.filter(function(q){ return q.kind === 'work'; }).length, keep = Math.max(2, Math.ceil(works*0.7));
+    var idx = arr.slice(0, i+1).filter(function(q){ return q.kind === 'work'; }).length;
+    return p.kind === 'work' ? idx <= keep : idx < keep;
+  });
+  sess.phases.forEach(function(p){ if ((p.kind === 'run') && p.t > 900) p.t = Math.round(p.t*0.7/60)*60; });
+  sess.name += ' (descarga)';
+  return sess;
+}
+var ASCENSO = [
+  {id:'velocidad', name:'Velocidad y series', sub:'Más rápido en 5K y 10K', days:3,
+   desc:'Series, umbral y un rodaje. Las series alternan cortas y largas cada semana y crecen con tu nivel: más repeticiones, menos recuperación y bloques de umbral más largos. Necesita tu marca de 5K en Ajustes.',
+   gen:function(lv, wk){
+     var series = wk % 2
+       ? S('Series cortas', P.warm(), P.reps(lim(5+Math.ceil(lv/2),5,12), {d:400}, lv > 8 ? 'rapido' : 'r5k', lim(100-lv*5,45,90)), P.cool())
+       : S('Series largas', P.warm(), P.reps(lim(3+Math.floor(lv/3),3,7), {d:lv > 6 ? 1000 : 800}, 'r5k', lim(150-lv*5,90,150)), P.cool());
+     var tmin = lim(12+2*lv, 12, 36);
+     var umbral = lv >= 6 ? S('Umbral partido', P.warm(), P.reps(2, {t:Math.round(tmin/2)*60}, 'umbral', 120), P.cool()) : S('Umbral', P.warm(), P.tempo(tmin), P.cool());
+     var rodaje = S('Rodaje y progresiones', P.easy(lim(30+2*lv,30,55)), P.strides(lim(4+Math.floor(lv/4),4,6)));
+     return [series, umbral, rodaje];
+   }},
+  {id:'trail', name:'Trail y montaña', sub:'Cuestas, fondo y desnivel', days:3,
+   desc:'Cuestas para ganar fuerza, un rodaje por terreno ondulado y una tirada larga por tiempo (en montaña el ritmo no sirve de referencia). Camina las subidas fuertes sin culpa: en trail es lo normal.',
+   gen:function(lv){
+     var hills = S('Cuestas', P.warm(), P.reps(lim(6+Math.floor(lv/2),6,12), {t:lv >= 6 ? 60 : 45}, null, {walk:90}), P.cool());
+     hills.phases.forEach(function(p){ if (p.kind === 'work') p.label = p.label.replace('Serie', 'Cuesta'); if (p.kind === 'rest') p.label = 'Baja andando'; });
+     hills.desc = '10\' calentamiento · '+hills.phases.filter(function(p){return p.kind==='work';}).length+' cuestas de '+(lv >= 6 ? '1\'' : '45"')+' fuerte (bajas andando) · 5\' vuelta a la calma';
+     var ond = S('Rodaje ondulado', P.easy(lim(35+3*lv,35,70)));
+     ond.phases[0].z = null; ond.phases[0].label = 'Rodaje ondulado'; ond.desc = ond.phases[0].t/60+"' por terreno con subidas y bajadas, por sensaciones";
+     var lm = lim(50+8*lv, 50, 150);
+     var larga = S('Tirada de montaña', P.easy(lm, 'largo'));
+     larga.phases[0].z = null; larga.phases[0].label = 'Tirada de montaña'; larga.desc = Math.floor(lm/60)+'h '+(lm%60 ? lm%60+"'" : '')+' por monte o pista, por sensaciones; camina las subidas fuertes';
+     larga.desc = larga.desc.replace(/^0h /, '');
+     return [hills, ond, larga];
+   }},
+  {id:'base', name:'Base aeróbica', sub:'Zona 2 y pérdida de grasa', days:3,
+   desc:'Mucho volumen suave, en zona 2 de pulso si tienes banda (si no, a ritmo suave): es como más grasa se quema y más fondo se gana. Empieza alternando correr y caminar y sube a 4 días en el nivel 6.',
+   gen:function(lv){
+     var out = [];
+     if (lv <= 3){
+       var r = [2, 3, 5][lv-1], w = [1.5, 1.5, 1][lv-1], n = [7, 6, 5][lv-1];
+       for (var i = 0; i < 3; i++) out.push(S('Correr y caminar', P.warmWalk(5), P.rep(n, r, w), P.coolWalk(3)));
+     } else {
+       var mins = lim(25+5*(lv-3), 25, 60), days = lv >= 6 ? 4 : 3;
+       for (var k = 0; k < days; k++){
+         var m2 = k === days-1 ? lim(mins+15, 30, 90) : mins;
+         var ss = S(k === days-1 ? 'Rodaje largo en zona 2' : 'Rodaje en zona 2', P.easy(m2));
+         ss.phases[0].hrz = 2; ss.phases[0].label = 'Zona 2'; ss.desc = m2+"' en zona 2 (si no hay banda, suave)";
+         out.push(ss);
+       }
+     }
+     return out;
+   }}
+];
+
+window.TEMPO_DATA = {ZONAS:ZONAS, PLANES:PLANES, ENTRENOS:ENTRENOS, ASCENSO:ASCENSO, deload:deload, P:P, S:S, fm:fm, fs:fs, fd:fd};
 })();
