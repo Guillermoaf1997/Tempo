@@ -220,3 +220,42 @@ function drawAlt(c, pts){
   g.strokeStyle = '#6EC4FF'; g.lineWidth = 2; g.stroke();
   g.lineTo(X(maxX), H-B0); g.lineTo(X(pts[0][0]), H-B0); g.closePath(); g.fillStyle = 'rgba(110,196,255,.14)'; g.fill();
 }
+
+/* Calorías sin pulsómetro.
+   Gasto del ejercicio: ecuaciones metabólicas del ACSM (andar y correr, con la pendiente de cada tramo).
+   Totales = ejercicio + lo que gastarías en reposo (Mifflin-St Jeor, con peso, altura, edad y sexo).
+   Netas = solo lo que gastaste por moverte. */
+function bmrDay(b){ if (!b || !b.kg || !b.cm || !b.age) return 0; return 10*b.kg+6.25*b.cm-5*b.age+(b.sex === 'f' ? -161 : 5); }
+function vo2Net(vMs, grade){ // ml/kg/min por encima del reposo
+  const v = vMs*60, g = Math.max(0, grade || 0);
+  const walk = 0.1*v+1.8*v*g, run = 0.2*v+0.9*v*g;
+  if (v <= 100) return walk;
+  if (v >= 134) return run;
+  const f = (v-100)/34; return walk*(1-f)+run*f;
+}
+function calories(run, body){
+  const kg = body && body.kg ? body.kg : 0;
+  if (!kg || !run.dist) return null;
+  let net = 0;
+  const t = run.track || [];
+  if (t.length > 20){
+    const c = cumTrack(t), k = c[c.length-1][0] > 0 ? run.dist/c[c.length-1][0] : 1;
+    let i0 = 0;
+    for (let i = 1; i < c.length; i++){
+      const dd = (c[i][0]-c[i0][0])*k, dt = c[i][1]-c[i0][1];
+      if (dd < 100 && i < c.length-1) continue;
+      if (dt > 0 && dd > 0){
+        const x0 = c[i0][0]*k, x1 = c[i][0]*k;
+        let g = 0;
+        if (run.dem) g = (demAt(run.dem, x1)-demAt(run.dem, x0))/dd;
+        else if (t[i][3] && t[i0][3]) g = Math.max(-0.15, Math.min(0.15, (t[i][3]-t[i0][3])/dd));
+        net += vo2Net(dd/(dt/1000), g)*kg/1000*5*(dt/60000);
+      }
+      i0 = i;
+    }
+    const covered = c[c.length-1][1];
+    if (covered < run.moving*0.8) net *= run.moving/Math.max(1, covered);
+  } else net = vo2Net(run.dist/(run.moving/1000), 0)*kg/1000*5*(run.moving/60000);
+  const bmr = bmrDay(body), rest = bmr ? bmr/1440*(run.moving/60000) : 3.5*kg/1000*5*(run.moving/60000);
+  return {net:Math.round(net), total:Math.round(net+rest), perKm:Math.round((net+rest)/(run.dist/1000)), full:!!bmr};
+}

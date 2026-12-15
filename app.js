@@ -41,9 +41,9 @@ document.addEventListener('input', e => { const t = e.target; if (t.dataset && t
 
 /* ====== Ajustes y datos guardados ====== */
 const KEY = 'tempo.v1';
-const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0, hr:{max:0, rest:0, address:'', name:''}, sos:{name:'', phone:'', direct:false}, health:{auto:false}, asc:null, strava:{id:'', secret:'', access:'', refresh:'', exp:0, athlete:'', auto:false}};
+const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0, hr:{max:0, rest:0, address:'', name:''}, sos:{name:'', phone:'', direct:false}, health:{auto:false}, asc:null, body:{kg:0, cm:0, age:0, sex:''}, strava:{id:'', secret:'', access:'', refresh:'', exp:0, athlete:'', auto:false}};
 let S;
-try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); S.hr = Object.assign({}, DEF.hr, S.hr); S.sos = Object.assign({}, DEF.sos, S.sos); S.health = Object.assign({}, DEF.health, S.health); S.strava = Object.assign({}, DEF.strava, S.strava); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); S.hr = Object.assign({}, DEF.hr, S.hr); S.sos = Object.assign({}, DEF.sos, S.sos); S.health = Object.assign({}, DEF.health, S.health); S.strava = Object.assign({}, DEF.strava, S.strava); S.body = Object.assign({}, DEF.body, S.body); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
 
 /* Ritmo de 5K en s/km: de tu marca de 5K o, si no, de la de 10K (fórmula de Riegel) */
@@ -253,7 +253,7 @@ const VIEWS = {
       const t0 = ws+i*864e5, dayRuns = week.filter(r => r.start >= t0 && r.start < t0+864e5), k = dayRuns.reduce((a, r) => a+r.dist, 0);
       h += '<div>'+d+'<i class="'+(dayRuns.length ? 'on' : '')+(t0 === today.getTime() ? ' today' : '')+'">'+(dayRuns.length ? fmtKm(k, k >= 10000 ? 0 : 1) : '')+'</i></div>';
     });
-    h += '</div><div class="stats"><div class="stat"><b>'+fmtKm(km, 1)+'</b><span>km</span></div><div class="stat"><b>'+week.length+'</b><span>carreras</span></div><div class="stat"><b>'+fmtHM(ms)+'</b><span>tiempo</span></div></div></div>';
+    h += '</div><div class="stats"><div class="stat"><b>'+fmtKm(km, 1)+'</b><span>km</span></div><div class="stat"><b>'+week.length+'</b><span>carreras</span></div><div class="stat"><b>'+fmtHM(ms)+'</b><span>tiempo</span></div></div>'+(S.body.kg && week.length ? '<p class="small muted">'+week.reduce((a, r) => a+((calories(r, S.body) || {}).total || 0), 0)+' kcal esta semana</p>' : '')+'</div>';
     h += loadCard(true);
     const lw = weekSummary(RUNS, S, ws-7*864e5);
     if (lw) h += '<div class="card"><h3>Tu semana pasada</h3>'+lw.slice(0, 3).map(l => '<p class="small">'+esc(l)+'</p>').join('')+'<button class="btn ghost sm" data-act="htabgo:prog">Ver progreso</button></div>';
@@ -326,7 +326,7 @@ const VIEWS = {
       +'<button class="btn" data-act="testvoice">Probar la voz</button></div>';
     h += '<div class="card"><h3>Durante la carrera</h3>'+sw('auto', 'Pausa automática', 'Se para sola en semáforos y paradas (no en las recuperaciones)')+'<label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
     if (NATIVE) h += '<button class="btn" data-act="battery">Que Android no corte la carrera</button><p class="small muted">Algunos móviles cierran apps en segundo plano para ahorrar batería. Permite que Tempo funcione sin restricciones.</p>';
-    h += '</div>'+hrCard()+shoesCard()+(NATIVE ? stravaCard() : '')+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
+    h += '</div>'+bodyCard()+hrCard()+shoesCard()+(NATIVE ? stravaCard() : '')+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
     h += '<p class="small muted" style="text-align:center">Tempo · mapas de Esri y © OpenStreetMap</p>';
     return h;
   }
@@ -625,6 +625,13 @@ function drawProgress(){
 function badgesView(){
   const got = badges(RUNS, S);
   return '<p class="sub">'+got.length+' de '+BADGES.length+' logros</p><div class="badges">'+BADGES.map(b => '<div class="bdg'+(got.includes(b.id) ? ' on' : '')+'"><i>'+(got.includes(b.id) ? '★' : '☆')+'</i><span>'+esc(b.name)+'</span></div>').join('')+'</div>';
+}
+function bodyCard(){
+  const b = S.body;
+  return '<div class="card"><h3>Tu cuerpo</h3><p class="small muted">Para calcular las calorías. Se guarda solo en tu móvil.</p>'
+    +'<div class="row"><div class="field grow"><label class="label" for="bkg">Peso (kg)</label><input class="input num" id="bkg" inputmode="decimal" value="'+(b.kg || '')+'"></div><div class="field grow"><label class="label" for="bcm">Altura (cm)</label><input class="input num" id="bcm" inputmode="numeric" value="'+(b.cm || '')+'"></div><div class="field grow"><label class="label" for="bage">Edad</label><input class="input num" id="bage" inputmode="numeric" value="'+(b.age || '')+'"></div></div>'
+    +'<div class="field"><span class="label">Sexo</span><div class="seg"><button data-act="bsex:m" aria-pressed="'+(b.sex === 'm')+'">Hombre</button><button data-act="bsex:f" aria-pressed="'+(b.sex === 'f')+'">Mujer</button></div></div>'
+    +'<button class="btn" data-act="bodysave">Guardar</button></div>';
 }
 function hrCard(){
   const hz = hrZones();
@@ -937,13 +944,16 @@ function openDetail(id){
   DETAIL = r;
   const el = $('#detail');
   el.className = 'full'; el.hidden = false;
-  let h = '<div class="head"><button class="btn ghost sm" data-act="dclose">← Volver</button><span class="grow"></span><button class="btn ghost sm" data-act="gpx">GPX</button><button class="btn ghost sm" data-act="fit">FIT</button><button class="btn ghost sm" data-act="drename">Nombre</button></div><div class="body">';
+  let h = '<div class="head"><button class="btn ghost sm" data-act="dclose">← Volver</button><span class="grow"></span><button class="btn ghost sm" data-act="report">Reporte</button><button class="btn ghost sm" data-act="gpx">GPX</button><button class="btn ghost sm" data-act="fit">FIT</button><button class="btn ghost sm" data-act="drename">Nombre</button></div><div class="body">';
   h += '<div class="top"><span class="kick">'+fmtDate(r.start, {weekday:'long', day:'numeric', month:'long'})+' · '+new Date(r.start).toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})+'</span><h1>'+esc(r.name)+'</h1></div>';
   if (r.track.length > 1) h += '<div class="map" id="map"></div>';
   h += '<div class="stats"><div class="stat"><b>'+fmtKm(r.dist)+'</b><span>km</span></div><div class="stat"><b>'+fmtDur(r.moving)+'</b><span>tiempo</span></div><div class="stat"><b>'+fmtPace(paceOf(r.moving, r.dist))+'</b><span>ritmo /km</span></div></div>';
   const up = r.dem ? r.dem.gain : (r.climb || 0), down = r.dem ? r.dem.loss : (r.descent || 0);
   h += '<div class="stats"><div class="stat"><b>'+fmtDur(r.elapsed || r.moving)+'</b><span>total con pausas</span></div><div class="stat"><b>+'+up+'</b><span>m subida</span></div><div class="stat"><b>−'+down+'</b><span>m bajada</span></div></div>';
   h += '<p class="small muted" id="elevsrc">Desnivel '+(r.dem ? 'corregido con un mapa de relieve' : r.baro ? 'medido con el barómetro del móvil' : 'estimado con la altitud del GPS (poco fiable)')+'.'+(r.dem ? '' : ' Con conexión se corrige con un mapa de relieve.')+'</p>';
+  const kc = calories(r, S.body);
+  if (kc) h += '<div class="stats"><div class="stat"><b>'+kc.total+'</b><span>kcal totales</span></div><div class="stat"><b>'+kc.net+'</b><span>kcal netas</span></div><div class="stat"><b>'+kc.perKm+'</b><span>kcal / km</span></div></div><p class="small muted">Totales: lo que gastaste en este rato. Netas: solo lo que gastaste por correr (sin lo que gastarías en reposo). Calculado con tu peso'+(kc.full ? ', altura, edad y sexo' : '')+', tu velocidad y la pendiente de cada tramo (ecuaciones del ACSM).'+(kc.full ? '' : ' Completa altura, edad y sexo en Ajustes para afinar las totales.')+'</p>';
+  else h += '<p class="small muted">Pon tu peso en Ajustes → Tu cuerpo para ver las calorías de cada carrera.</p>';
   if (r.hrAvg || r.cadAvg || r.weather){
     h += '<div class="stats">'+(r.hrAvg ? '<div class="stat"><b>'+r.hrAvg+'</b><span>pulso medio</span></div><div class="stat"><b>'+r.hrMax+'</b><span>pulso máx.</span></div>' : '')+(r.cadAvg ? '<div class="stat"><b>'+r.cadAvg+'</b><span>pasos/min</span></div>' : '')+(r.weather ? '<div class="stat"><b>'+Math.round(r.weather.t)+'°</b><span>temperatura</span></div>' : '')+'</div>';
   }
@@ -1078,8 +1088,8 @@ function paceSeries(r){
 }
 function at(cum, x){ let lo = 0, hi = cum.length-1; while (hi-lo > 1){ const m = (lo+hi) >> 1; if (cum[m][0] < x) lo = m; else hi = m; } const a = cum[lo], b = cum[hi]; return b[0] === a[0] ? a[1] : a[1]+(b[1]-a[1])*(x-a[0])/(b[0]-a[0]); }
 function hav(a, b){ const R = 6371000, p1 = a[0]*Math.PI/180, p2 = b[0]*Math.PI/180, dp = p2-p1, dl = (b[1]-a[1])*Math.PI/180; const h = Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2; return 2*R*Math.atan2(Math.sqrt(h), Math.sqrt(1-h)); }
-function drawChart(pts){
-  const c = $('#chart'); if (!c) return;
+function drawChart(pts, c){
+  c = c || $('#chart'); if (!c) return;
   const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
   c.width = W*dpr; c.height = H*dpr;
   const g = c.getContext('2d'); g.scale(dpr, dpr);
@@ -1134,6 +1144,15 @@ async function act(a, el){
     case 'bgo': startSession(readBuilder(), null); break;
     case 'go': nsafe(T.go()); setTimeout(poll, 150); break;
     case 'noop': break;
+    case 'bsex': S.body.sex = v[0]; save(); render(); break;
+    case 'bodysave': {
+      const kg = parseFloat(($('#bkg').value || '').replace(',', '.')) || 0, cm = parseInt($('#bcm').value, 10) || 0, age = parseInt($('#bage').value, 10) || 0;
+      if ((kg && (kg < 30 || kg > 250)) || (cm && (cm < 120 || cm > 230)) || (age && (age < 10 || age > 100))){ toast('Revisa los datos'); return; }
+      Object.assign(S.body, {kg, cm, age}); save(); render(); toast('Datos guardados'); break;
+    }
+    case 'report': if (DETAIL) makeReport(DETAIL); break;
+    case 'repdf': if (REPORT){ toast('Preparando PDF…'); setTimeout(() => nsafe(T.share({name:reportName('pdf'), b64:b64(rpPdf(REPORT.pages)), mime:'application/pdf'})), 50); } break;
+    case 'repimg': if (REPORT){ const u = REPORT.pages[0].toDataURL('image/jpeg', 0.9).split(',')[1]; nsafe(T.share({name:reportName('jpg'), b64:u, mime:'image/jpeg'})); } break;
     case 'asc': openAsc(v[0]); break;
     case 'ascon': S.asc = {id:v[0], level:+v[1], week:1, done:{}, since:Date.now(), hist:[]}; save(); closeSheet(); go('hoy'); toast('Ascenso activado: nivel '+v[1]); break;
     case 'ascoff': if (!confirm2('¿Dejar Ascenso? Se pierde tu nivel.')) return; S.asc = null; save(); closeSheet(); render(); break;
