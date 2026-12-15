@@ -22,17 +22,28 @@ function talkDist(d){
   if (d >= 1000){ const k = Math.round(d/100)/10; return String(k).replace('.', ',')+(k === 1 ? ' kilómetro' : ' kilómetros'); }
   return d+' metros';
 }
-function parseTime(str){ // "22:30" o "1:45:00" -> segundos
-  const p = String(str || '').trim().split(':').map(Number);
+function parseTime(str){ // "22:30", "1:45:00" o solo cifras "2230" -> segundos
+  str = String(str || '').trim();
+  if (/^\d{3,6}$/.test(str)) str = maskDigits(str);
+  const p = str.split(':').map(Number);
   if (!p.length || p.some(isNaN)) return 0;
   return p.length === 3 ? p[0]*3600+p[1]*60+p[2] : p.length === 2 ? p[0]*60+p[1] : p[0]*60;
 }
 
+/* Escribe los dos puntos solos: 2330 -> 23:30, 14500 -> 1:45:00 (el teclado numérico de Android no tiene «:») */
+function maskDigits(v){
+  const d = String(v).replace(/\D/g, '').slice(0, 6);
+  if (d.length <= 2) return d;
+  if (d.length <= 4) return d.slice(0, -2)+':'+d.slice(-2);
+  return d.slice(0, -4)+':'+d.slice(-4, -2)+':'+d.slice(-2);
+}
+document.addEventListener('input', e => { const t = e.target; if (t.dataset && t.dataset.time !== undefined){ const m = maskDigits(t.value); if (m !== t.value) t.value = m; } });
+
 /* ====== Ajustes y datos guardados ====== */
 const KEY = 'tempo.v1';
-const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0};
+const DEF = {t5k:0, t10k:0, ref:'5k', voice:{km:true, phase:true, pace:true, split:1000, tol:5, duck:true, auto:true, every:0}, awake:false, plan:null, custom:[], battAsked:false, shoes:[], shoeDefault:null, plansDone:0, hr:{max:0, rest:0, address:'', name:''}, sos:{name:'', phone:'', direct:false}, health:{auto:false}};
 let S;
-try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); S.voice = Object.assign({}, DEF.voice, S.voice); S.hr = Object.assign({}, DEF.hr, S.hr); S.sos = Object.assign({}, DEF.sos, S.sos); S.health = Object.assign({}, DEF.health, S.health); } catch(e){ S = JSON.parse(JSON.stringify(DEF)); }
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
 
 /* Ritmo de 5K en s/km: de tu marca de 5K o, si no, de la de 10K (fórmula de Riegel) */
@@ -104,19 +115,27 @@ function demoTempo(){
     async gpsEnabled(){ return {on:true}; }, async battery(){ return {free:true}; }, async askBattery(){}, async keepAwake(){}, async openLocationSettings(){},
     async speak({text}){ webSpeak(text); },
     async lap(){ if (st && st.started){ const p = st.laps[st.laps.length-1] || [0, 0]; st.laps.push([st.moving, Math.round(st.dist)]); say('Vuelta '+st.laps.length+'.'); } },
-    async share({name, text, mime}){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:mime})); a.download = name; a.click(); },
+    async share({name, text, mime, b64}){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([b64 ? Uint8Array.from(atob(b64), c => c.charCodeAt(0)) : text], {type:mime})); a.download = name; a.click(); },
     async prepare({workout}){ w = workout; st = {created:Date.now(), started:false, paused:false, done:false, dist:0, moving:0, phaseIdx:0, phaseMs:0, phaseDist:0, pace:0, splits:[], laps:[], results:[], track:[], lat:42.2128, lon:-8.7525, head:0.3, seg:0}; },
     async go(){ if (!st) return; st.started = true; st.start = Date.now(); last = Date.now(); say((w.phases[0] && w.phases[0].say) || 'Empezamos.'); },
-    async state(){
+    async state(q){
       if (!st) return {running:false, saved:false};
       if (st.started && !st.paused){ const now = Date.now(); let n = Math.floor((now-last)*F/1000); last += n*1000/F; while (n-- > 0) step(); }
-      return snap(false);
+      const o = snap(false);
+      if (w.ghostT){ const t = st.moving, gt = w.ghostT, gd = w.ghostD; let i = 0; while (i < gt.length-1 && gt[i+1] < t) i++; o.ghost = Math.round(st.dist-(gd[Math.min(i+1, gd.length-1)])); }
+      o.lat = st.lat; o.lon = st.lon; o.hr = 0; o.cad = st.started ? 172 : 0; o.descent = 8;
+      if (q && q.from >= 0){ o.pts = st.track.slice(q.from).map(p => [p[0], p[1], p[4]]); o.ptsTotal = st.track.length; }
+      return o;
     },
     async pause(){ if (st){ st.paused = true; st.seg++; say('Pausa.'); } },
     async resume(){ if (st){ st.paused = false; last = Date.now(); say('Seguimos.'); } },
     async skip(){ if (st && !st.done) next(); },
     async stop({discard}){ if (!st) return {}; const r = snap(true); st = null; return discard ? {} : r; },
-    async recover(){ return {}; }, async clearSaved(){}
+    async recover(){ return {}; }, async clearSaved(){},
+    async hrScan(){}, async hrConnect(){}, async hrStop(){}, async hrState(){ return {state:'apagado', bpm:0}; },
+    async media(){}, async sos(){ return {sent:false}; }, async call(){},
+    async healthStatus(){ return {status:'no', granted:false}; }, async healthAsk(){ return {granted:false}; }, async healthWrite(){},
+    addListener(){ return {remove(){}}; }
   };
 }
 const nsafe = p => { try { if (p && p.catch) p.catch(() => {}); } catch(e){} };
@@ -134,6 +153,7 @@ function sayFor(p){
     case 'rest': return (p.walk ? 'Camina ' : 'Recupera trotando ')+amt+'.';
     case 'work': return p.label+'. '+amt+(zfull ? (z ? ' a ' : ' ')+zfull : '')+'.';
     default:
+      if (!amt && p.hl) return p.label+', pulso entre '+p.hl+' y '+p.hh+'.';
       if (!amt) return p.label+(zfull ? ', '+zfull : '')+'.';
       if (p.label === 'Corre' || (z && p.label === z.name)) return 'Corre '+amt+(zfull ? ', '+zfull : '')+'.';
       return p.label+'. '+amt+(zfull ? ', '+zfull : '')+'.';
@@ -143,7 +163,7 @@ function compile(sess){
   const P = pace5k()*(sess.soft ? 1.03 : 1);
   return (sess.phases || []).map(p => {
     const zp = p.pf ? [p.pf, p.ps || p.pf] : zonePaces(p.z, P);
-    const o = {label:p.label, kind:p.kind, t:p.t || 0, d:p.d || 0, pf:zp ? zp[0] : 0, ps:zp ? zp[1] : 0, z:p.z || null, walk:!!p.walk, test:p.test || 0};
+    const o = {label:p.label, kind:p.kind, t:p.t || 0, d:p.d || 0, pf:zp ? zp[0] : 0, ps:zp ? zp[1] : 0, z:p.z || null, walk:!!p.walk, test:p.test || 0, hl:p.hl || 0, hh:p.hh || 0};
     o.say = sayFor(o);
     return o;
   });
@@ -190,6 +210,7 @@ function render(){
   document.querySelectorAll('.tab').forEach(b => { if (b.dataset.tab === TAB) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('#main').innerHTML = VIEWS[TAB]();
   if (TAB === 'historial' && HTAB === 'prog') setTimeout(drawProgress, 0);
+  if (TAB === 'ajustes' && NATIVE && $('#hcstate')) T.healthStatus().then(x => { const el = $('#hcstate'); if (el) el.textContent = x.status === 'no' ? 'Este móvil no admite Health Connect.' : x.status === 'instalar' ? 'Falta instalar o actualizar Health Connect.' : x.granted ? 'Conectado ✓' : 'Sin permiso todavía.'; }).catch(() => {});
 }
 function weekStart(t){ const d = new Date(t); d.setHours(0, 0, 0, 0); const wd = (d.getDay()+6)%7; d.setDate(d.getDate()-wd); return d.getTime(); }
 function sessItem(sess, extra, act, cls){
@@ -280,7 +301,7 @@ const VIEWS = {
     let h = '<div class="top"><span class="kick">Ajustes</span><h1>Tu ritmo y la voz</h1></div>';
     h += '<div class="card"><h3>Tu marca</h3><p class="small muted">Con ella se calculan los ritmos de cada zona. Pon una carrera o test reciente.</p>'
       +'<div class="seg"><button data-act="ref:5k" aria-pressed="'+(S.ref !== '10k')+'">5K</button><button data-act="ref:10k" aria-pressed="'+(S.ref === '10k')+'">10K</button></div>'
-      +'<div class="field"><label class="label" for="mark">Tiempo en '+(S.ref === '10k' ? '10K (ej. 48:30)' : '5K (ej. 23:30)')+'</label><input class="input num" id="mark" inputmode="numeric" placeholder="mm:ss" value="'+esc(S.ref === '10k' ? (S.t10k ? fmtDur(S.t10k*1000) : '') : (S.t5k ? fmtDur(S.t5k*1000) : ''))+'"></div>'
+      +'<div class="field"><label class="label" for="mark">Tiempo en '+(S.ref === '10k' ? '10K (escribe 4830 para 48:30)' : '5K (escribe 2330 para 23:30)')+'</label><input class="input num" id="mark" data-time inputmode="numeric" placeholder="mm:ss" value="'+esc(S.ref === '10k' ? (S.t10k ? fmtDur(S.t10k*1000) : '') : (S.t5k ? fmtDur(S.t5k*1000) : ''))+'"></div>'
       +'<button class="btn primary" data-act="mark">Guardar marca</button>';
     if (P){
       h += '<table class="tbl"><tr><th>Zona</th><th class="r">Ritmo /km</th></tr>';
@@ -297,14 +318,109 @@ const VIEWS = {
       +'<button class="btn" data-act="testvoice">Probar la voz</button></div>';
     h += '<div class="card"><h3>Durante la carrera</h3>'+sw('auto', 'Pausa automática', 'Se para sola en semáforos y paradas (no en las recuperaciones)')+'<label class="switch"><input type="checkbox" id="awake"'+(S.awake ? ' checked' : '')+'><span class="grow"><b>Pantalla siempre encendida</b><br><span class="small muted">No hace falta: el GPS y la voz siguen con la pantalla apagada. Gasta más batería.</span></span></label>';
     if (NATIVE) h += '<button class="btn" data-act="battery">Que Android no corte la carrera</button><p class="small muted">Algunos móviles cierran apps en segundo plano para ahorrar batería. Permite que Tempo funcione sin restricciones.</p>';
-    h += '</div>'+shoesCard()+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
+    h += '</div>'+hrCard()+shoesCard()+sosCard()+(NATIVE ? '<div class="card"><h3>Health Connect</h3><p class="small muted">Guarda tus carreras en la app Salud de Android (Google Fit, Samsung Health y otras las leen de ahí).</p><p class="small" id="hcstate">Comprobando…</p><label class="switch"><input type="checkbox" id="hcauto"'+(S.health.auto ? ' checked' : '')+'><span>Enviar cada carrera al terminar</span></label><button class="btn" data-act="hcask">Conectar Health Connect</button></div>' : '')+'<div class="card"><h3>Tus datos</h3><p class="small muted">Todo se guarda solo en este móvil. Haz una copia de vez en cuando.</p><div class="btns"><button class="btn" data-act="export">Exportar copia</button><button class="btn" data-act="import">Importar copia</button></div><input type="file" id="importf" accept=".json,application/json" hidden></div>';
     h += '<p class="small muted" style="text-align:center">Tempo · mapas © OpenStreetMap y CARTO</p>';
     return h;
   }
 };
 
+/* ====== Pulso, fantasma, desnivel real, tiempo y FIT ====== */
+/* Zonas de pulso: con pulso en reposo, método de Karvonen; sin él, % del máximo */
+function hrZones(){
+  const mx = +S.hr.max, rs = +S.hr.rest; if (!mx) return null;
+  const pc = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+  const at = f => Math.round(rs ? rs+(mx-rs)*f : mx*f);
+  return [0, 1, 2, 3, 4].map(i => [at(pc[i]), i === 4 ? mx : at(pc[i+1])-1]);
+}
+function ghostOf(id){
+  const r = RUNS.find(x => x.id === id); if (!r || !r.track || r.track.length < 20) return null;
+  const c = cumTrack(r.track), scale = c[c.length-1][0] > 0 ? r.dist/c[c.length-1][0] : 1, t = [], d = [];
+  let next = 0;
+  c.forEach(p => { if (p[1] >= next){ t.push(Math.round(p[1])); d.push(Math.round(p[0]*scale*10)/10); next = p[1]+5000; } });
+  return t.length > 1 ? {t, d} : null;
+}
+/* Desnivel con un mapa de relieve (Open-Meteo, gratis): mucho más fiable que la altitud del GPS */
+async function fetchDem(run){
+  if (run.dem || !run.track || run.track.length < 20 || !navigator.onLine) return false;
+  const c = cumTrack(run.track), tot = c[c.length-1][0]; if (tot < 300) return false;
+  const n = Math.min(100, Math.max(10, Math.round(tot/50))), lat = [], lon = [], dd = [];
+  let j = 0;
+  for (let i = 0; i < n; i++){ const x = tot*i/(n-1); while (j < c.length-1 && c[j+1][0] < x) j++; const p = run.track[j]; lat.push(p[0].toFixed(5)); lon.push(p[1].toFixed(5)); dd.push(x*run.dist/tot); }
+  try {
+    const res = await fetch('https://api.open-meteo.com/v1/elevation?latitude='+lat.join(',')+'&longitude='+lon.join(','));
+    if (!res.ok) return false;
+    const e = (await res.json()).elevation; if (!e || e.length !== n) return false;
+    let gain = 0, loss = 0, ref = e[0];
+    e.forEach(v => { if (v-ref >= 1){ gain += v-ref; ref = v; } else if (ref-v >= 1){ loss += ref-v; ref = v; } });
+    run.dem = {d:dd.map(Math.round), e, gain:Math.round(gain), loss:Math.round(loss)};
+    return true;
+  } catch(err){ return false; }
+}
+async function fetchWeather(run){
+  if (run.weather || !run.track || !run.track.length || !navigator.onLine) return false;
+  const p = run.track[0], day = new Date(run.start).toISOString().slice(0, 10), old = Date.now()-run.start > 80*864e5;
+  const url = (old ? 'https://archive-api.open-meteo.com/v1/archive?start_date='+day+'&end_date='+day : 'https://api.open-meteo.com/v1/forecast?past_days=92&forecast_days=1')
+    +'&latitude='+p[0].toFixed(3)+'&longitude='+p[1].toFixed(3)+'&hourly=temperature_2m,dew_point_2m&timezone=GMT&timeformat=unixtime';
+  try {
+    const res = await fetch(url); if (!res.ok) return false;
+    const h = (await res.json()).hourly; if (!h || !h.time) return false;
+    const mid = (run.start+run.moving/2)/1000; let best = 0;
+    h.time.forEach((t, i) => { if (Math.abs(t-mid) < Math.abs(h.time[best]-mid)) best = i; });
+    if (Math.abs(h.time[best]-mid) > 3*3600 || h.temperature_2m[best] == null) return false;
+    run.weather = {t:h.temperature_2m[best], td:h.dew_point_2m[best]};
+    return true;
+  } catch(err){ return false; }
+}
+/* Cuánto frena el calor: regla de temperatura + punto de rocío (en °F) */
+function heatPct(t, td){
+  if (t == null) return 0;
+  const f = (t*9/5+32)+(td == null ? t*9/5+32-15 : td*9/5+32);
+  const pts = [[100, 0], [110, 0.5], [120, 1], [130, 2], [140, 3], [150, 4.5], [160, 6], [170, 8], [180, 10], [200, 12]];
+  if (f <= 100) return 0;
+  for (let i = 1; i < pts.length; i++) if (f <= pts[i][0]){ const a = pts[i-1], b = pts[i]; return (a[1]+(b[1]-a[1])*(f-a[0])/(b[0]-a[0]))/100; }
+  return 0.12;
+}
+/* Coste de correr en cuesta (Minetti): >1 cuesta arriba, <1 cuesta abajo suave */
+function gapFactor(grade){ const i = Math.max(-0.3, Math.min(0.3, grade)); return (155.4*i**5-30.4*i**4-43.3*i**3+46.3*i**2+19.5*i+3.6)/3.6; }
+function demAt(dem, x){ const d = dem.d, e = dem.e; if (x <= d[0]) return e[0]; for (let i = 1; i < d.length; i++) if (x <= d[i]){ const f = (x-d[i-1])/Math.max(1, d[i]-d[i-1]); return e[i-1]+(e[i]-e[i-1])*f; } return e[e.length-1]; }
+/* Ritmo equivalente en llano y a 15 °C para un tramo */
+function eqPace(run, pace, from, to){
+  let f = 1;
+  if (run.dem && to > from) f *= gapFactor((demAt(run.dem, to)-demAt(run.dem, from))/(to-from));
+  if (run.weather) f *= 1+heatPct(run.weather.t, run.weather.td);
+  return pace/f;
+}
+/* Archivo FIT (el formato de Garmin y Strava) */
+function fitEncode(run){
+  const out = [], u8 = v => out.push(v & 255), u16 = v => { u8(v); u8(v >> 8); }, u32 = v => { u16(v & 65535); u16(v >>> 16); }, s32 = v => u32(v >>> 0);
+  const ts = ms => Math.round(ms/1000)-631065600, semi = deg => Math.round(deg*2147483648/180);
+  const defs = {};
+  function def(local, global, fields){ defs[local] = fields; u8(0x40 | local); u8(0); u8(0); u16(global); u8(fields.length); fields.forEach(f => { u8(f[0]); u8(f[1]); u8(f[2]); }); }
+  function msg(local, vals){ u8(local); defs[local].forEach((f, i) => { const v = vals[i], sz = f[1]; if (sz === 1) u8(v == null ? 255 : v); else if (sz === 2) u16(v == null ? 65535 : v); else if (f[2] === 0x85) s32(v == null ? 0x7FFFFFFF : v); else u32(v == null ? 0xFFFFFFFF : v); }); }
+  const start = run.start, end = run.start+(run.elapsed || run.moving), cnt = cumTrack(run.track || []), tot = cnt.length ? cnt[cnt.length-1][0] : 0, k = tot > 0 ? run.dist/tot : 1;
+  def(0, 0, [[0, 1, 0], [1, 2, 0x84], [2, 2, 0x84], [4, 4, 0x86]]); msg(0, [4, 255, 0, ts(start)]);
+  def(1, 21, [[253, 4, 0x86], [0, 1, 0], [1, 1, 0]]); msg(1, [ts(start), 0, 0]);
+  def(2, 20, [[253, 4, 0x86], [0, 4, 0x85], [1, 4, 0x85], [5, 4, 0x86], [2, 2, 0x84], [3, 1, 0x02], [4, 1, 0x02]]);
+  (run.track || []).forEach((p, i) => msg(2, [ts(start+p[2]), semi(p[0]), semi(p[1]), Math.round(cnt[i][0]*k*100), p[3] ? Math.round((p[3]+500)*5) : null, p[5] || null, p[6] ? Math.round(p[6]/2) : null]));
+  msg(1, [ts(end), 0, 4]);
+  const tt = Math.round(run.moving), te = Math.round(run.elapsed || run.moving);
+  def(3, 19, [[253, 4, 0x86], [2, 4, 0x86], [7, 4, 0x86], [8, 4, 0x86], [9, 4, 0x86], [0, 1, 0], [1, 1, 0]]); msg(3, [ts(end), ts(start), te, tt, Math.round(run.dist*100), 9, 1]);
+  def(4, 18, [[253, 4, 0x86], [2, 4, 0x86], [7, 4, 0x86], [8, 4, 0x86], [9, 4, 0x86], [5, 1, 0], [6, 1, 0], [25, 2, 0x84], [26, 2, 0x84], [0, 1, 0], [1, 1, 0], [16, 1, 0x02], [17, 1, 0x02]]);
+  msg(4, [ts(end), ts(start), te, tt, Math.round(run.dist*100), 1, 0, 0, 1, 8, 1, run.hrAvg || null, run.hrMax || null]);
+  def(5, 34, [[253, 4, 0x86], [0, 4, 0x86], [1, 2, 0x84], [2, 1, 0], [3, 1, 0], [4, 1, 0], [5, 4, 0x86]]);
+  msg(5, [ts(end), tt, 1, 0, 26, 1, ts(end)-new Date(end).getTimezoneOffset()*60]);
+  const T16 = [0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400];
+  const crc = (bytes, c) => { c = c || 0; bytes.forEach(b => { let t = T16[c & 0xF]; c = (c >> 4) & 0x0FFF; c = c ^ t ^ T16[b & 0xF]; t = T16[c & 0xF]; c = (c >> 4) & 0x0FFF; c = c ^ t ^ T16[(b >> 4) & 0xF]; }); return c; };
+  const hdr = [14, 0x20, 0x08, 0x08, out.length & 255, (out.length >> 8) & 255, (out.length >> 16) & 255, (out.length >>> 24) & 255, 46, 70, 73, 84];
+  const hc = crc(hdr); hdr.push(hc & 255, hc >> 8);
+  const all = hdr.concat(out), fc = crc(all); all.push(fc & 255, fc >> 8);
+  return new Uint8Array(all);
+}
+function b64(bytes){ let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i+8192)); return btoa(s); }
+function healthJson(r){ return JSON.stringify({id:r.id, start:r.start, elapsed:r.elapsed, moving:r.moving, dist:r.dist, climb:r.dem ? r.dem.gain : r.climb, name:r.name, hr:r.hrSamples || []}); }
+
 /* ====== Progreso, carga, plan adaptable, zapatillas ====== */
-let HTAB = 'runs', CHART = 'w';
+let HTAB = 'runs', CHART = 'w', HRFOUND = [], HRL = false;
 function loadCard(compact){
   if (!RUNS.length) return '';
   const L = loadState(RUNS), col = {ok:'var(--accent)', low:'var(--slow)', high:'var(--fast)', risk:'var(--danger)', nodata:'var(--muted)'}[L.state];
@@ -388,6 +504,20 @@ function badgesView(){
   const got = badges(RUNS, S);
   return '<p class="sub">'+got.length+' de '+BADGES.length+' logros</p><div class="badges">'+BADGES.map(b => '<div class="bdg'+(got.includes(b.id) ? ' on' : '')+'"><i>'+(got.includes(b.id) ? '★' : '☆')+'</i><span>'+esc(b.name)+'</span></div>').join('')+'</div>';
 }
+function hrCard(){
+  const hz = hrZones();
+  let h = '<div class="card"><h3>Pulsómetro</h3><p class="small muted">Banda de pecho o pulsera que emita el pulso por Bluetooth (Polar, Garmin HRM, Wahoo, Coospo…). Los relojes Garmin pueden emitirlo activando «Emitir frecuencia cardiaca».</p>';
+  h += '<div class="row"><div class="grow"><b>'+(S.hr.name ? esc(S.hr.name) : 'Ninguno')+'</b><br><span class="small muted" id="hrst">'+(S.hr.address ? 'Se conecta solo al empezar cada carrera' : 'Sin aparato')+'</span></div>'+(S.hr.address ? '<button class="btn sm ghost" data-act="hrforget">Olvidar</button>' : '')+'<button class="btn sm" data-act="hrscan">Buscar</button></div>';
+  h += '<div class="row"><div class="field grow"><label class="label" for="hrmax">Pulso máximo</label><input class="input num" id="hrmax" inputmode="numeric" placeholder="ej. 190" value="'+(S.hr.max || '')+'"></div><div class="field grow"><label class="label" for="hrrest">En reposo</label><input class="input num" id="hrrest" inputmode="numeric" placeholder="ej. 55" value="'+(S.hr.rest || '')+'"></div></div><button class="btn" data-act="hrsave">Guardar pulso</button>';
+  if (hz) h += '<table class="tbl"><tr><th>Zona</th><th class="r">Pulso</th></tr>'+hz.map((z, i) => '<tr><td>Z'+(i+1)+' · '+['Recuperación', 'Fondo', 'Tempo', 'Umbral', 'Máximo'][i]+'</td><td class="r">'+z[0]+' – '+z[1]+'</td></tr>').join('')+'</table>';
+  else h += '<p class="small muted">Si no sabes tu máximo, una estimación es 208 − 0,7 × edad.</p>';
+  return h+'</div>';
+}
+function sosCard(){
+  return '<div class="card"><h3>SOS</h3><p class="small muted">Con un contacto guardado aparece un botón SOS en la pantalla de carrera: le manda un SMS con tu ubicación o le llama.</p>'
+    +'<div class="row"><input class="input grow" id="sosname" placeholder="Nombre" value="'+esc(S.sos.name)+'"><input class="input grow num" id="sosphone" inputmode="tel" placeholder="Teléfono" value="'+esc(S.sos.phone)+'"></div>'
+    +'<label class="switch"><input type="checkbox" id="sosdirect"'+(S.sos.direct ? ' checked' : '')+'><span class="grow"><b>Enviar el SMS directamente</b><br><span class="small muted">Sin tener que pulsar enviar en Mensajes (pide permiso de SMS)</span></span></label><button class="btn" data-act="sossave">Guardar contacto</button></div>';
+}
 function shoeKm(sh){ return (sh.startKm || 0)*1000+RUNS.filter(r => r.shoe === sh.id).reduce((a, r) => a+r.dist, 0); }
 function shoeWarnings(){
   return S.shoes.filter(x => !x.retired).map(x => { const k = shoeKm(x)/1000, lim = x.limit || 700; return k >= lim ? 'Tus '+x.name+' llevan '+Math.round(k)+' km: han pasado su límite de '+lim+'. Toca cambiarlas.' : k >= lim*0.9 ? 'Tus '+x.name+' llevan '+Math.round(k)+' de '+lim+' km: ve pensando en unas nuevas.' : ''; }).filter(Boolean);
@@ -433,16 +563,23 @@ function openSess(sess, ref){
   if (ref == null && sess.custom != null) h += '<button class="btn danger" data-act="delcustom:'+sess.custom+'">Borrar este entreno</button>';
   sheet(h);
 }
-let FREE = {mode:'none', z:'facil', pace:''};
+let FREE = {mode:'none', z:'facil', pace:'', hz:1, ghost:''};
 function openFree(){
   const P = pace5k();
   let h = '<div class="row"><span class="kick grow">Carrera libre</span><button class="btn ghost sm" data-act="close">Cerrar</button></div><h2>Sal a correr</h2><p class="sub">Sin fases. La voz te dice cada kilómetro y, si quieres, te avisa de tu ritmo.</p>';
-  h += '<div class="field"><span class="label">Ritmo objetivo</span><div class="seg"><button data-act="fm:none" aria-pressed="'+(FREE.mode === 'none')+'">Ninguno</button><button data-act="fm:zone" aria-pressed="'+(FREE.mode === 'zone')+'">Zona</button><button data-act="fm:pace" aria-pressed="'+(FREE.mode === 'pace')+'">Ritmo</button></div></div>';
+  h += '<div class="field"><span class="label">Ritmo objetivo</span><div class="seg"><button data-act="fm:none" aria-pressed="'+(FREE.mode === 'none')+'">Ninguno</button><button data-act="fm:zone" aria-pressed="'+(FREE.mode === 'zone')+'">Zona</button><button data-act="fm:pace" aria-pressed="'+(FREE.mode === 'pace')+'">Ritmo</button><button data-act="fm:hr" aria-pressed="'+(FREE.mode === 'hr')+'">Pulso</button></div></div>';
+  if (FREE.mode === 'hr'){
+    const hz = hrZones();
+    if (!hz) h += '<p class="small muted">Pon tu pulso máximo en Ajustes (y conecta una banda) para usar zonas de pulso.</p>';
+    else h += '<div class="chips">'+hz.map((z, i) => '<button class="chip" data-act="fhz:'+i+'" aria-pressed="'+(FREE.hz === i)+'">Z'+(i+1)+' '+z[0]+'-'+z[1]+'</button>').join('')+'</div>'+(S.hr.address ? '' : '<p class="small muted">Sin banda conectada no hay pulso: conéctala en Ajustes.</p>');
+  }
   if (FREE.mode === 'zone'){
     if (!P) h += '<p class="small muted">Pon tu marca de 5K en Ajustes para usar zonas.</p>';
     else h += '<div class="chips">'+Object.keys(ZONAS).map(z => { const zp = zonePaces(z, P); return '<button class="chip" data-act="fz:'+z+'" aria-pressed="'+(FREE.z === z)+'">'+ZONAS[z].name+' '+fmtPace(zp[0])+'</button>'; }).join('')+'</div>';
   }
-  if (FREE.mode === 'pace') h += '<div class="field"><label class="label" for="fpace">Ritmo por km (ej. 5:30)</label><input class="input num" id="fpace" inputmode="numeric" placeholder="5:30" value="'+esc(FREE.pace)+'"></div>';
+  if (FREE.mode === 'pace') h += '<div class="field"><label class="label" for="fpace">Ritmo por km (escribe 530 para 5:30)</label><input class="input num" id="fpace" data-time inputmode="numeric" placeholder="5:30" value="'+esc(FREE.pace)+'"></div>';
+  const past = RUNS.filter(r => r.track && r.track.length > 20).slice(0, 25);
+  if (past.length) h += '<div class="field"><label class="label" for="fghost">Correr contra un fantasma</label><select class="input" id="fghost"><option value="">Nadie</option>'+past.map(r => '<option value="'+esc(r.id)+'"'+(FREE.ghost === r.id ? ' selected' : '')+'>'+esc(fmtDate(r.start, {day:'numeric', month:'short'})+' · '+r.name+' · '+fmtKm(r.dist, 1)+' km a '+fmtPace(paceOf(r.moving, r.dist)))+'</option>').join('')+'</select><p class="small muted">La voz te dice en cada km cuántos metros le sacas o te saca. Mejor en la misma ruta.</p></div>';
   h += '<button class="btn primary big" data-act="freego">Empezar</button>';
   sheet(h);
 }
@@ -450,7 +587,10 @@ function freeSession(){
   const ph = {kind:'run', label:'Carrera libre', t:0, d:0};
   if (FREE.mode === 'zone' && pace5k()) ph.z = FREE.z;
   if (FREE.mode === 'pace'){ const v = parseTime($('#fpace') ? $('#fpace').value : FREE.pace); if (v > 120 && v < 1200){ ph.pf = v-5; ph.ps = v+5; } }
-  return {name:'Carrera libre', desc:'', phases:(ph.z || ph.pf) ? [ph] : []};
+  if (FREE.mode === 'hr'){ const hz = hrZones(); if (hz && hz[FREE.hz]){ ph.hl = hz[FREE.hz][0]; ph.hh = hz[FREE.hz][1]; ph.label = 'Carrera en Z'+(FREE.hz+1); } }
+  FREE.ghost = $('#fghost') ? $('#fghost').value : '';
+  const g = FREE.ghost ? RUNS.find(r => r.id === FREE.ghost) : null;
+  return {name:g ? 'Contra el fantasma' : 'Carrera libre', desc:'', phases:(ph.z || ph.pf || ph.hl) ? [ph] : [], ghostOf:g ? g.id : null};
 }
 let B = {name:'', warm:10, n:6, wtype:'d', wval:'400', z:'r5k', rest:'90', rwalk:false, cool:5};
 function openBuilder(){
@@ -461,7 +601,7 @@ function openBuilder(){
     +'<div class="field"><label class="label" for="bwarm">Calentamiento</label><select class="input" id="bwarm">'+opt([0, 5, 10, 15, 20], B.warm)+'</select></div>'
     +'<div class="field"><label class="label" for="bn">Repeticiones</label><input class="input num" id="bn" type="number" min="1" max="30" value="'+B.n+'"></div>'
     +'<div class="field"><span class="label">Cada repetición por</span><div class="seg"><button data-act="bw:d" aria-pressed="'+(B.wtype === 'd')+'">Distancia</button><button data-act="bw:t" aria-pressed="'+(B.wtype === 't')+'">Tiempo</button></div></div>'
-    +'<div class="field"><label class="label" for="bval">'+(B.wtype === 'd' ? 'Metros (ej. 400)' : 'Duración (ej. 1:30)')+'</label><input class="input num" id="bval" inputmode="numeric" value="'+esc(B.wval)+'"></div>'
+    +'<div class="field"><label class="label" for="bval">'+(B.wtype === 'd' ? 'Metros (ej. 400)' : 'Duración (ej. 1:30)')+'</label><input class="input num" id="bval" '+(B.wtype === 't' ? 'data-time ' : '')+'inputmode="numeric" value="'+esc(B.wval)+'"></div>'
     +'<div class="field"><label class="label" for="bz">Ritmo</label><select class="input" id="bz">'+zones+'</select></div>'
     +'<div class="field"><label class="label" for="brest">Recuperación en segundos</label><input class="input num" id="brest" type="number" min="10" max="600" value="'+esc(B.rest)+'"></div>'
     +'<label class="switch"><input type="checkbox" id="brwalk"'+(B.rwalk ? ' checked' : '')+'><span>Recuperar andando</span></label>'
@@ -492,6 +632,7 @@ async function ensureReady(){
     sheet('<h2>Falta el permiso de ubicación</h2><p class="sub">Sin él Tempo no puede medir la distancia. Actívalo en Ajustes de Android → Aplicaciones → Tempo → Permisos → Ubicación → «Permitir solo mientras se usa la app» con «Ubicación precisa».</p><button class="btn primary" data-act="close">Entendido</button>');
     return false;
   }
+  try { const a = await T.checkPermissions(); if (a.activity && a.activity !== 'granted' && a.activity !== 'denied' && !S.actAsked){ S.actAsked = true; save(); await T.requestPermissions({permissions:['activity']}); } } catch(e){}
   const g = await T.gpsEnabled();
   if (!g.on){
     const r = await waitChoice('<h2>El GPS está apagado</h2><p class="sub">Enciende la ubicación del móvil para medir la carrera.</p><button class="btn primary" data-choice="gps">Abrir ajustes de ubicación</button><button class="btn" data-choice="no">Cancelar</button>');
@@ -512,9 +653,13 @@ async function startSession(sess, ref){
   closeSheet();
   if (!(await ensureReady())) return;
   const phases = compile(sess);
-  const meta = {name:sess.name, ref:ref || null, phases:phases.map(p => ({label:p.label, kind:p.kind, t:p.t, d:p.d, pf:p.pf, ps:p.ps, test:p.test}))};
+  const meta = {name:sess.name, ref:ref || null, phases:phases.map(p => ({label:p.label, kind:p.kind, t:p.t, d:p.d, pf:p.pf, ps:p.ps, test:p.test, hl:p.hl || 0, hh:p.hh || 0})), ghostOf:sess.ghostOf || null};
+  if (S.hr.address) nsafe(T.hrConnect({address:S.hr.address}));
+  const w = {meta, phases:phases.map(p => ({label:p.label, kind:p.kind, t:p.t, d:p.d, pf:p.pf, ps:p.ps, say:p.say, hl:p.hl || 0, hh:p.hh || 0})), voice:S.voice};
+  const hz = hrZones(); if (hz) w.hrZ = hz.slice(1, 5).map(z => z[0]);
+  if (sess.ghostOf){ const g = ghostOf(sess.ghostOf); if (g){ w.ghostT = g.t; w.ghostD = g.d; } }
   try {
-    await T.prepare({workout:{meta, phases:phases.map(p => ({label:p.label, kind:p.kind, t:p.t, d:p.d, pf:p.pf, ps:p.ps, say:p.say})), voice:S.voice}});
+    await T.prepare({workout:w});
   } catch(e){
     sheet('<h2>No se pudo empezar</h2><p class="sub">'+esc(e && e.message || e)+'</p><button class="btn" data-act="close">Cerrar</button>');
     return;
@@ -524,18 +669,21 @@ async function startSession(sess, ref){
 
 /* ====== Pantalla de carrera ====== */
 let POLL = null, RS = null, RUNMODE = '', OPENED = 0;
+const LIVE = {n:0, pts:[], map:null, lines:{}, me:null, on:false, follow:true};
 function openRun(){
   $('#run').hidden = false; RUNMODE = ''; OPENED = Date.now();
+  if (LIVE.map){ LIVE.map.remove(); } Object.assign(LIVE, {n:0, pts:[], map:null, lines:{}, me:null, on:false, follow:true});
   if (S.awake) nsafe(T.keepAwake({on:true}));
   clearInterval(POLL); POLL = setInterval(poll, 1000); poll();
 }
-function closeRun(){ clearInterval(POLL); POLL = null; $('#run').hidden = true; $('#run').innerHTML = ''; RUNMODE = ''; nsafe(T.keepAwake({on:false})); }
+function closeRun(){ if (LIVE.map){ LIVE.map.remove(); LIVE.map = null; } clearInterval(POLL); POLL = null; $('#run').hidden = true; $('#run').innerHTML = ''; RUNMODE = ''; nsafe(T.keepAwake({on:false})); }
 async function poll(){
-  let s; try { s = await T.state(); } catch(e){ return; }
+  let s; try { s = await T.state({from:LIVE.n}); } catch(e){ return; }
   if (!s || !s.running){
     if (!$('#run').hidden && (RUNMODE || Date.now()-OPENED > 6000)){ closeRun(); if (!RUNMODE) toast('No se pudo arrancar el GPS'); }
     return;
   }
+  if (s.pts && s.pts.length){ s.pts.forEach(p => LIVE.pts.push(p)); LIVE.n = s.ptsTotal || LIVE.n+s.pts.length; }
   RS = s; drawRun(s);
 }
 function gpsInfo(s){
@@ -558,10 +706,12 @@ function drawRun(s){
   }
   if (RUNMODE !== 'run'){
     RUNMODE = 'run';
-    R.innerHTML = '<div class="ph"><span class="n grow" id="rn"></span><span class="gps" id="rgps"></span></div><div class="phname" id="rname"></div>'
-      +'<div class="left" id="rleft"></div><div class="pbar"><i id="rbar"></i></div>'
+    R.innerHTML = '<div class="ph"><span class="n grow" id="rn"></span><span class="gps" id="rgps"></span><button class="btn sm" data-act="livemap" id="rmapb">Mapa</button>'+(S.sos.phone ? '<button class="btn sm danger" data-act="sos">SOS</button>' : '')+'</div><div class="phname" id="rname"></div>'
+      +'<div class="left" id="rleft"></div><div class="pbar"><i id="rbar"></i></div><div id="rmap" class="rmap" hidden></div>'
       +'<div class="target" id="rtarget"></div>'
-      +'<div class="grid"><div class="cell"><b id="rtime"></b><span>Tiempo</span></div><div class="cell"><b id="rdist"></b><span>Km</span></div><div class="cell"><b id="rpace"></b><span>Ritmo actual</span></div><div class="cell"><b id="ravg"></b><span>Ritmo medio</span></div></div>'
+      +'<div class="grid"><div class="cell"><b id="rtime"></b><span>Tiempo</span></div><div class="cell"><b id="rdist"></b><span>Km</span></div><div class="cell"><b id="rpace"></b><span>Ritmo actual</span></div><div class="cell"><b id="ravg"></b><span>Ritmo medio</span></div>'
+      +'<div class="cell" id="chr" hidden><b id="rhr"></b><span id="rhrl">Pulso</span></div><div class="cell" id="ccad" hidden><b id="rcad"></b><span>Cadencia</span></div><div class="cell" id="cghost" hidden><b id="rghost"></b><span>Fantasma</span></div></div>'
+      +'<div class="music"><button class="btn sm" data-act="media:prev" aria-label="Canción anterior">⏮</button><button class="btn sm" data-act="media:play" aria-label="Reproducir o pausar">⏯</button><button class="btn sm" data-act="media:next" aria-label="Canción siguiente">⏭</button></div>'
       +'<p class="next" id="rlap"></p><p class="next" id="rnext"></p>'
       +'<div class="ctl"><button class="btn primary big" id="rpause" data-act="pause"></button><button class="btn big" data-act="lap">Vuelta</button><button class="btn big" id="rskip" data-act="skip">Siguiente</button><button class="btn danger big" id="rend" data-act="end">Terminar</button></div>';
   }
@@ -581,6 +731,11 @@ function drawRun(s){
   $('#rbar').style.width = Math.min(100, Math.round(frac*100))+'%';
   $('#rbar').parentNode.style.visibility = frac ? 'visible' : 'hidden';
   $('#rtime').textContent = fmtDur(s.moving);
+  const hz = hrZones(), zi = s.hr > 0 && hz ? hz.reduce((a, z, i) => s.hr >= z[0] ? i : a, 0) : -1;
+  $('#chr').hidden = !(s.hr > 0 || S.hr.address); $('#rhr').textContent = s.hr > 0 ? s.hr : '–'; $('#rhrl').textContent = s.hr > 0 && zi >= 0 ? 'Pulso · Z'+(zi+1) : (S.hr.address && !s.hr ? 'Pulso (conectando)' : 'Pulso');
+  $('#ccad').hidden = !(s.cad > 0); $('#rcad').textContent = s.cad || '–';
+  $('#cghost').hidden = s.ghost == null; if (s.ghost != null) $('#rghost').textContent = (s.ghost >= 0 ? '+' : '−')+Math.abs(s.ghost)+' m';
+  drawLive(s);
   $('#rdist').textContent = fmtKm(s.dist);
   $('#rpace').textContent = fmtPace(s.pace);
   $('#ravg').textContent = fmtPace(paceOf(s.moving, s.dist));
@@ -624,13 +779,15 @@ async function saveNewRun(run){
   if (got.length && RUNS.length > 1) msgs.push('Logro: '+got.join(', '));
   if (msgs.length) toast(msgs.join(' · '));
   render();
+  if (S.health.auto && NATIVE) T.healthWrite({run:healthJson(run)}).then(() => { run.health = true; DB.put(run); }).catch(() => {});
   return run;
 }
 function buildRun(r, meta){
   meta = r.meta || meta || {};
   return {id:'r'+r.start, start:r.start, name:meta.name || 'Carrera', ref:meta.ref || null, phases:meta.phases || [], dist:r.dist || 0, moving:r.moving || 0, elapsed:r.elapsed || 0,
     climb:Math.round(r.climb || 0), splits:r.splits || [], splitM:S.voice.split || 1000, laps:r.laps || [], results:r.results || [], track:r.track || [],
-    shoe:(S.shoes.find(x => x.id === S.shoeDefault && !x.retired) || {}).id || null};
+    shoe:(S.shoes.find(x => x.id === S.shoeDefault && !x.retired) || {}).id || null,
+    descent:Math.round(r.descent || 0), baro:!!r.baro, hrAvg:r.hrAvg || 0, hrMax:r.hrMax || 0, zones:r.zones || null, hrSamples:r.hrSamples || [], cadAvg:r.cadAvg || 0, ghostOf:meta.ghostOf || null};
 }
 /* Sensaciones al terminar: esfuerzo percibido (RPE) y molestias */
 let RPE = null;
@@ -656,11 +813,26 @@ function openDetail(id){
   DETAIL = r;
   const el = $('#detail');
   el.className = 'full'; el.hidden = false;
-  let h = '<div class="head"><button class="btn ghost sm" data-act="dclose">← Volver</button><span class="grow"></span><button class="btn ghost sm" data-act="gpx">GPX</button><button class="btn ghost sm" data-act="drename">Nombre</button></div><div class="body">';
+  let h = '<div class="head"><button class="btn ghost sm" data-act="dclose">← Volver</button><span class="grow"></span><button class="btn ghost sm" data-act="gpx">GPX</button><button class="btn ghost sm" data-act="fit">FIT</button><button class="btn ghost sm" data-act="drename">Nombre</button></div><div class="body">';
   h += '<div class="top"><span class="kick">'+fmtDate(r.start, {weekday:'long', day:'numeric', month:'long'})+' · '+new Date(r.start).toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})+'</span><h1>'+esc(r.name)+'</h1></div>';
   if (r.track.length > 1) h += '<div class="map" id="map"></div>';
   h += '<div class="stats"><div class="stat"><b>'+fmtKm(r.dist)+'</b><span>km</span></div><div class="stat"><b>'+fmtDur(r.moving)+'</b><span>tiempo</span></div><div class="stat"><b>'+fmtPace(paceOf(r.moving, r.dist))+'</b><span>ritmo /km</span></div></div>';
-  h += '<div class="stats"><div class="stat"><b>'+fmtDur(r.elapsed || r.moving)+'</b><span>total con pausas</span></div><div class="stat"><b>'+(r.climb || 0)+'</b><span>m de subida</span></div><div class="stat"><b>'+Math.round(r.dist/1000*62)+'</b><span>kcal aprox.</span></div></div>';
+  const up = r.dem ? r.dem.gain : (r.climb || 0), down = r.dem ? r.dem.loss : (r.descent || 0);
+  h += '<div class="stats"><div class="stat"><b>'+fmtDur(r.elapsed || r.moving)+'</b><span>total con pausas</span></div><div class="stat"><b>+'+up+'</b><span>m subida</span></div><div class="stat"><b>−'+down+'</b><span>m bajada</span></div></div>';
+  h += '<p class="small muted" id="elevsrc">Desnivel '+(r.dem ? 'corregido con un mapa de relieve' : r.baro ? 'medido con el barómetro del móvil' : 'estimado con la altitud del GPS (poco fiable)')+'.'+(r.dem ? '' : ' Con conexión se corrige con un mapa de relieve.')+'</p>';
+  if (r.hrAvg || r.cadAvg || r.weather){
+    h += '<div class="stats">'+(r.hrAvg ? '<div class="stat"><b>'+r.hrAvg+'</b><span>pulso medio</span></div><div class="stat"><b>'+r.hrMax+'</b><span>pulso máx.</span></div>' : '')+(r.cadAvg ? '<div class="stat"><b>'+r.cadAvg+'</b><span>pasos/min</span></div>' : '')+(r.weather ? '<div class="stat"><b>'+Math.round(r.weather.t)+'°</b><span>temperatura</span></div>' : '')+'</div>';
+  }
+  if (r.cadAvg) h += '<p class="small muted">Cadencia '+r.cadAvg+' pasos/min. '+(r.cadAvg < 160 ? 'Es baja: pasos algo más cortos y rápidos (subiendo un 5 %) suelen reducir el impacto en rodillas.' : r.cadAvg > 190 ? 'Muy alta: normal en series rápidas.' : 'En un rango normal para correr (160-185).')+'</p>';
+  if (r.zones && r.zones.some(z => z > 0)){
+    const tot = r.zones.reduce((a, b) => a+b, 0), hz = hrZones();
+    h += '<div class="card"><h3>Zonas de pulso</h3>'+r.zones.map((z, i) => '<div class="row small"><span style="width:28px">Z'+(i+1)+'</span><div class="bar grow"><i style="width:'+Math.round(z/tot*100)+'%;background:'+['#6EC4FF', '#7FD9A0', '#C6F432', '#FFB547', '#FF7A66'][i]+'"></i></div><span class="num" style="width:76px;text-align:right">'+fmtDur(z)+'</span></div>').join('')+(hz ? '<p class="small muted">Z2 desde '+hz[1][0]+', Z3 desde '+hz[2][0]+', Z4 desde '+hz[3][0]+', Z5 desde '+hz[4][0]+' ppm.</p>' : '')+'</div>';
+  }
+  if (r.dem || r.weather){
+    const eq = eqPace(r, paceOf(r.moving, r.dist), 0, r.dist);
+    h += '<div class="card"><h3>Ritmo equivalente</h3><p class="small">Tu '+fmtPace(paceOf(r.moving, r.dist))+' /km equivale a <b>'+fmtPace(eq)+' /km</b> en llano'+(r.weather ? ' y a 15 °C' : '')+'.</p><p class="small muted">'+(r.weather ? 'Hacía '+Math.round(r.weather.t)+' °C (punto de rocío '+Math.round(r.weather.td)+' °C)'+(heatPct(r.weather.t, r.weather.td) > 0 ? ': el calor te frenó un '+(heatPct(r.weather.t, r.weather.td)*100).toFixed(1).replace('.', ',')+' %.' : ': sin efecto del calor.')+' ' : '')+(r.dem ? 'El desnivel se ajusta tramo a tramo (modelo de Minetti).' : '')+'</p></div>';
+  }
+  h += '<div class="row wrap">'+(NATIVE ? '<button class="btn sm" data-act="health">'+(r.health ? 'Enviado a Health Connect ✓' : 'Enviar a Health Connect')+'</button>' : '')+'</div>';
   if (r.newRecords && r.newRecords.length) h += '<div class="card accent"><h3>Récord personal</h3><p>'+esc(r.newRecords.join(', '))+'</p></div>';
   const shoe = S.shoes.find(x => x.id === r.shoe);
   h += '<div class="card"><div class="row"><div class="grow"><b>Sensaciones</b><br><span class="small muted">'+(r.rpe ? 'Esfuerzo '+r.rpe+' de 10 · '+RPE_TXT[r.rpe] : 'Sin anotar')+(r.pain && r.pain.length ? ' · molestias: '+esc(r.pain.join(', ').toLowerCase()) : '')+'</span>'+(r.painNote ? '<br><span class="small muted">'+esc(r.painNote)+'</span>' : '')+'</div><button class="btn sm" data-act="rpeedit">'+(r.rpe ? 'Cambiar' : 'Anotar')+'</button></div>'
@@ -672,8 +844,8 @@ function openDetail(id){
   }
   const pts = paceSeries(r);
   if (pts.length > 4) h += '<div class="card"><h3>Ritmo</h3><canvas class="chart" id="chart"></canvas><p class="small muted">Más arriba = más rápido.</p></div>';
-  const alt = altSeries(r);
-  if (alt.length > 4) h += '<div class="card"><h3>Altimetría</h3><canvas class="chart" id="altc"></canvas><p class="small muted">Altitud del GPS, suavizada: orientativa.</p></div>';
+  const alt = r.dem ? r.dem.d.map((d, i) => [d, r.dem.e[i]]) : altSeries(r);
+  if (alt.length > 4) h += '<div class="card"><h3>Altimetría</h3><canvas class="chart" id="altc"></canvas><p class="small muted">'+(r.dem ? 'Mapa de relieve (Copernicus) a lo largo de tu ruta.' : r.baro ? 'Barómetro del móvil.' : 'Altitud del GPS, suavizada: orientativa.')+'</p></div>';
   if (r.laps && r.laps.length){
     const L = r.laps.concat([[r.moving, r.dist]]);
     h += '<div class="card"><h3>Vueltas</h3><table class="tbl"><tr><th>Vuelta</th><th class="r">Dist.</th><th class="r">Tiempo</th><th class="r">Ritmo</th></tr>';
@@ -684,9 +856,10 @@ function openDetail(id){
     const sm = r.splitM || 1000, rows = r.splits.map((t, i) => ({n:(i+1)*sm, ms:t-(i ? r.splits[i-1] : 0), m:sm}));
     const restM = r.dist-r.splits.length*sm; if (restM > 50) rows.push({n:r.dist, ms:r.moving-r.splits[r.splits.length-1], m:restM, part:true});
     const paces = rows.map(x => x.ms/x.m), best = Math.min.apply(null, paces.slice(0, r.splits.length)), worst = Math.max.apply(null, paces);
-    h += '<div class="card"><h3>Parciales</h3><table class="tbl"><tr><th>'+(sm === 1000 ? 'Km' : sm === 1609 ? 'Milla' : 'Tramo')+'</th><th class="r">Ritmo</th><th style="width:40%"></th><th class="r">Tiempo</th></tr>';
-    rows.forEach((x, i) => { const p = paces[i]; h += '<tr'+(p === best && !x.part ? ' class="best"' : '')+'><td>'+(x.part ? (sm === 1609 ? (x.n/1609).toFixed(2).replace('.', ',') : fmtKm(x.n, 2)) : sm === 1000 || sm === 1609 ? i+1 : fmtKm(x.n, 1))+'</td><td class="r">'+fmtPace(p)+'</td><td><div class="pbar" style="width:'+Math.max(4, Math.min(100, Math.round(30+70*(worst-p)/Math.max(1, worst-best))))+'%"></div></td><td class="r">'+fmtDur(x.ms)+'</td></tr>'; });
-    h += '</table></div>';
+    const eqc = !!(r.dem || r.weather);
+    h += '<div class="card"><h3>Parciales</h3><table class="tbl"><tr><th>'+(sm === 1000 ? 'Km' : sm === 1609 ? 'Milla' : 'Tramo')+'</th><th class="r">Ritmo</th><th style="width:34%"></th><th class="r">Tiempo</th>'+(eqc ? '<th class="r">Llano</th>' : '')+'</tr>';
+    rows.forEach((x, i) => { const p = paces[i], from = i*sm, to = x.part ? r.dist : (i+1)*sm; h += '<tr'+(p === best && !x.part ? ' class="best"' : '')+'><td>'+(x.part ? (sm === 1609 ? (x.n/1609).toFixed(2).replace('.', ',') : fmtKm(x.n, 2)) : sm === 1000 || sm === 1609 ? i+1 : fmtKm(x.n, 1))+'</td><td class="r">'+fmtPace(p)+'</td><td><div class="pbar" style="width:'+Math.max(4, Math.min(100, Math.round(30+70*(worst-p)/Math.max(1, worst-best))))+'%"></div></td><td class="r">'+fmtDur(x.ms)+'</td>'+(eqc ? '<td class="r muted">'+fmtPace(eqPace(r, p, from, to))+'</td>' : '')+'</tr>'; });
+    h += '</table>'+(eqc ? '<p class="small muted">«Llano»: ritmo equivalente sin cuestas'+(r.weather ? ' y a 15 °C' : '')+'.</p>' : '')+'</div>';
   }
   if (r.phases.length > 1 && r.results.length){
     h += '<div class="card"><h3>Fases</h3><table class="tbl"><tr><th>Fase</th><th class="r">Dist.</th><th class="r">Tiempo</th><th class="r">Ritmo</th></tr>';
@@ -702,10 +875,43 @@ function openDetail(id){
   if (r.track.length > 1) setTimeout(() => drawMap(r), 30);
   if (pts.length > 4) setTimeout(() => drawChart(pts), 30);
   if (alt.length > 4) setTimeout(() => drawAlt($('#altc'), alt), 30);
+  if ((!r.dem || !r.weather) && !r.noFetch){
+    Promise.all([fetchDem(r), fetchWeather(r)]).then(async ([a, b]) => {
+      if (!a && !b){ r.noFetch = true; return; }
+      await DB.put(r); if (DETAIL && DETAIL.id === r.id){ const sc = $('#detail .body').scrollTop; openDetail(r.id); $('#detail .body').scrollTop = sc; }
+    });
+  }
 }
+/* Mapa en directo durante la carrera */
+function drawLive(s){
+  const R = $('#run');
+  R.classList.toggle('mapmode', LIVE.on);
+  $('#rmap').hidden = !LIVE.on; $('#rmapb').textContent = LIVE.on ? 'Datos' : 'Mapa';
+  if (!LIVE.on || !window.L) return;
+  if (!LIVE.map){
+    LIVE.map = L.map('rmap', {zoomControl:false, attributionControl:true});
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {subdomains:'abcd', maxZoom:19, attribution:'© OpenStreetMap © CARTO'}).addTo(LIVE.map);
+    LIVE.map.on('dragstart', () => { LIVE.follow = false; });
+    LIVE.lines = {}; LIVE.drawn = 0;
+    const c = s.lat ? [s.lat, s.lon] : (LIVE.pts.length ? [LIVE.pts[LIVE.pts.length-1][0], LIVE.pts[LIVE.pts.length-1][1]] : [42.23, -8.72]);
+    LIVE.map.setView(c, 16);
+  }
+  for (; LIVE.drawn < LIVE.pts.length; LIVE.drawn++){
+    const p = LIVE.pts[LIVE.drawn], k = p[2] || 0;
+    if (!LIVE.lines[k]) LIVE.lines[k] = L.polyline([], {color:'#C6F432', weight:5, opacity:.95}).addTo(LIVE.map);
+    LIVE.lines[k].addLatLng([p[0], p[1]]);
+  }
+  if (s.lat){
+    if (!LIVE.me) LIVE.me = L.circleMarker([s.lat, s.lon], {radius:8, color:'#0C0C0C', weight:3, fillColor:'#6EC4FF', fillOpacity:1}).addTo(LIVE.map);
+    else LIVE.me.setLatLng([s.lat, s.lon]);
+    if (LIVE.follow) LIVE.map.panTo([s.lat, s.lon], {animate:true});
+  }
+}
+
 function closeDetail(){ if (MAP){ MAP.remove(); MAP = null; } $('#detail').hidden = true; $('#detail').innerHTML = ''; DETAIL = null; }
 function drawMap(r){
-  if (!window.L || !$('#map')) return;
+  if (MAP){ MAP.remove(); MAP = null; }
+  if (!window.L || !$('#map') || $('#map')._leaflet_id) return;
   MAP = L.map('map', {zoomControl:false, attributionControl:true});
   L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {subdomains:'abcd', maxZoom:19, attribution:'© OpenStreetMap © CARTO'}).addTo(MAP);
   const segs = {};
@@ -782,8 +988,8 @@ async function act(a, el){
     case 'toggledone': { const ref = PENDING.ref, c = curPlan(); markPlan(ref, null, !c.st.done[ref.w+'-'+ref.s]); render(); openPlan(ref.plan); break; }
     case 'delcustom': S.custom.splice(+v[0], 1); save(); closeSheet(); render(); break;
     case 'free': openFree(); break;
-    case 'fm': FREE.mode = v[0]; if ($('#fpace')) FREE.pace = $('#fpace').value; openFree(); break;
-    case 'fz': FREE.z = v[0]; openFree(); break;
+    case 'fm': FREE.mode = v[0]; if ($('#fpace')) FREE.pace = $('#fpace').value; if ($('#fghost')) FREE.ghost = $('#fghost').value; openFree(); break;
+    case 'fz': FREE.z = v[0]; if ($('#fghost')) FREE.ghost = $('#fghost').value; openFree(); break;
     case 'freego': if ($('#fpace')) FREE.pace = $('#fpace').value; startSession(freeSession(), null); break;
     case 'builder': openBuilder(); break;
     case 'bw': readBuilder(); B.wtype = v[0]; B.wval = v[0] === 'd' ? '400' : '1:00'; openBuilder(); break;
@@ -791,6 +997,38 @@ async function act(a, el){
     case 'bgo': startSession(readBuilder(), null); break;
     case 'go': nsafe(T.go()); setTimeout(poll, 150); break;
     case 'lap': nsafe(T.lap()); setTimeout(poll, 150); break;
+    case 'livemap': LIVE.on = !LIVE.on; LIVE.follow = true; if (RS) drawRun(RS); if (LIVE.map) setTimeout(() => LIVE.map.invalidateSize(), 50); break;
+    case 'media': nsafe(T.media({key:v[0]})); break;
+    case 'sos': sheet('<h2>SOS</h2><p class="sub">Para '+esc(S.sos.name || S.sos.phone)+'. El mensaje lleva tu ubicación actual.</p><button class="btn danger big" data-act="sossend">Enviar SMS con mi ubicación</button><button class="btn big" data-act="soscall">Llamar</button><button class="btn" data-act="close">Cancelar</button>'); break;
+    case 'sossend': {
+      const pos = RS && RS.lat ? RS.lat.toFixed(5)+','+RS.lon.toFixed(5) : '';
+      const txt = 'SOS desde Tempo: necesito ayuda.'+(pos ? ' Estoy aquí: https://maps.google.com/?q='+pos : ' (sin ubicación GPS)')+' · '+new Date().toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'});
+      closeSheet();
+      try { const res = await T.sos({phone:S.sos.phone, text:txt, direct:S.sos.direct}); toast(res.sent ? 'SMS enviado' : 'Revisa y envía el mensaje'); } catch(e){ toast('No se pudo enviar'); }
+      break;
+    }
+    case 'soscall': closeSheet(); nsafe(T.call({phone:S.sos.phone})); break;
+    case 'sossave': {
+      S.sos.name = $('#sosname').value.trim(); S.sos.phone = $('#sosphone').value.replace(/[^\d+]/g, ''); S.sos.direct = $('#sosdirect').checked; save();
+      if (S.sos.direct && NATIVE){ try { await T.requestPermissions({permissions:['sms']}); } catch(e){} }
+      render(); toast(S.sos.phone ? 'Contacto SOS guardado' : 'SOS desactivado'); break;
+    }
+    case 'fhz': FREE.hz = +v[0]; if ($('#fghost')) FREE.ghost = $('#fghost').value; openFree(); break;
+    case 'hrsave': { const mx = parseInt($('#hrmax').value, 10) || 0, rs = parseInt($('#hrrest').value, 10) || 0; if (mx && (mx < 120 || mx > 230)){ toast('Pulso máximo no válido'); return; } if (rs && (rs < 30 || rs > 100)){ toast('Pulso en reposo no válido'); return; } S.hr.max = mx; S.hr.rest = rs; save(); render(); toast('Zonas de pulso guardadas'); break; }
+    case 'hrforget': S.hr.address = ''; S.hr.name = ''; save(); nsafe(T.hrStop()); render(); break;
+    case 'hrscan': {
+      HRFOUND = [];
+      sheet('<h2>Buscar pulsómetro</h2><p class="sub" id="hrscanst">Ponte la banda (mojada) o activa la emisión de pulso en tu reloj…</p><div class="list" id="hrlist"></div><button class="btn" data-act="hrscanstop">Cerrar</button>');
+      if (!HRL){ HRL = true; T.addListener('hrFound', d => { HRFOUND.push(d); const l = $('#hrlist'); if (l) l.innerHTML = HRFOUND.sort((a, b) => b.hr-a.hr).map(x => '<button class="item'+(x.hr ? ' on' : '')+'" data-act="hrpick:'+esc(x.address)+'"><div class="grow"><div class="t">'+esc(x.name)+'</div><div class="d">'+(x.hr ? 'Emite pulso' : 'No anuncia pulso (puede que no sirva)')+'</div></div></button>').join(''); });
+        T.addListener('hrStatus', d => { const m = {buscando:'Buscando…', fin_busqueda:'Búsqueda terminada', conectando:'Conectando…', conectado:'Conectado ✓', desconectado:'Desconectado', sin_pulso:'Ese aparato no envía pulso', bluetooth_apagado:'Enciende el Bluetooth', sin_permiso:'Falta el permiso de Bluetooth', error:'Error de Bluetooth'}[d.state] || d.state; const a = $('#hrscanst'); if (a) a.textContent = m; const b = $('#hrst'); if (b) b.textContent = m; if (d.state === 'conectado' && d.address){ S.hr.address = d.address; S.hr.name = d.name || S.hr.name; save(); } if (d.state === 'sin_pulso'){ S.hr.address = ''; save(); } }); }
+      try { await T.hrScan(); } catch(e){ toast('Sin permiso de Bluetooth'); }
+      break;
+    }
+    case 'hrscanstop': closeSheet(); render(); break;
+    case 'hrpick': { const x = HRFOUND.find(d => d.address === v.join(':')); if (x){ S.hr.name = x.name; save(); } try { await T.hrConnect({address:v.join(':')}); } catch(e){ toast('Sin permiso de Bluetooth'); } break; }
+    case 'hcask': { try { const res = await T.healthAsk(); toast(res.granted ? 'Health Connect conectado' : res.status === 'instalar' ? 'Instala o actualiza Health Connect y vuelve' : 'Sin permiso'); } catch(e){ toast(String(e.message || e)); } render(); break; }
+    case 'health': if (DETAIL){ try { await T.healthWrite({run:healthJson(DETAIL)}); DETAIL.health = true; await DB.put(DETAIL); toast('Guardada en Health Connect'); openDetail(DETAIL.id); } catch(e){ toast('Health Connect: '+(e.message || e)); } } break;
+    case 'fit': if (DETAIL){ nsafe(T.share({name:'tempo-'+new Date(DETAIL.start).toISOString().slice(0, 10)+'.fit', b64:b64(fitEncode(DETAIL)), mime:'application/octet-stream'})); } break;
     case 'htab': HTAB = v[0]; render(); break;
     case 'htabgo': HTAB = v[0]; go('historial'); break;
     case 'chart': CHART = v[0]; render(); break;
@@ -855,12 +1093,13 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.voice){ S.voice[t.dataset.voice] = t.checked; save(); }
   if (t.id === 'awake'){ S.awake = t.checked; save(); }
+  if (t.id === 'hcauto'){ S.health.auto = t.checked; save(); if (t.checked) T.healthStatus().then(x => { if (!x.granted) act('hcask'); }).catch(() => {}); }
   if (t.id === 'importf' && t.files[0]){
     try {
       const data = JSON.parse(await t.files[0].text());
       if (data.app !== 'tempo') throw new Error('No es una copia de Tempo');
       for (const r of data.runs || []) await DB.put(r);
-      if (data.settings) S = Object.assign({}, DEF, data.settings, {voice:Object.assign({}, DEF.voice, data.settings.voice)});
+      if (data.settings) S = Object.assign({}, DEF, data.settings, {voice:Object.assign({}, DEF.voice, data.settings.voice), hr:Object.assign({}, DEF.hr, data.settings.hr), sos:Object.assign({}, DEF.sos, data.settings.sos), health:Object.assign({}, DEF.health, data.settings.health)});
       save(); await loadRuns(); render(); toast('Copia importada: '+(data.runs || []).length+' carreras');
     } catch(err){ toast('No se pudo importar: '+(err.message || err)); }
     t.value = '';
